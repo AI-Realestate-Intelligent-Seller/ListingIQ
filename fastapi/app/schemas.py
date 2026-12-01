@@ -367,6 +367,21 @@ class ExperimentFollowupUpdate(BaseModel):
     followup_enabled: bool
     followup_template: Optional[str] = Field(None, max_length=1600)
     followup_delay_hours: float = Field(default=48, ge=1, le=720)
+    send_now: bool = False
+
+
+class ExperimentFollowupPreviewRequest(BaseModel):
+    followup_template: str = Field(min_length=1, max_length=1600)
+
+
+class ExperimentFollowupPreview(BaseModel):
+    available: bool
+    reached_count: int = 0
+    unreplied_count: int = 0
+    lead_id: Optional[int] = None
+    owner_name: Optional[str] = None
+    property_address: Optional[str] = None
+    rendered_message: str = ''
 
 
 class ExperimentRandomLeadAdd(BaseModel):

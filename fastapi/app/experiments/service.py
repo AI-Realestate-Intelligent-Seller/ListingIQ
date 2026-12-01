@@ -420,6 +420,83 @@ def create(session: Session, user: User, payload) -> Experiment:
     return experiment
 
 
+def _variant_initial_outreach(session: Session, campaign_id: int) -> dict[int, datetime]:
+    """Provider-accepted initial messages still owned by this variant thread."""
+    return dict(session.query(
+        Message.conversation_id, func.min(Message.created_at),
+    ).join(
+        Conversation, Conversation.id == Message.conversation_id,
+    ).filter(
+        Conversation.campaign_id == campaign_id,
+        Message.campaign_id == campaign_id,
+        Message.event_type == 'outreach.initial',
+        ~Message.status.in_(campaign_service.NON_DELIVERED_STATUSES),
+    ).group_by(Message.conversation_id).all())
+
+
+def _variant_replied_conversations(session: Session,
+                                   initial_at: dict[int, datetime]) -> set[int]:
+    if not initial_at:
+        return set()
+    inbound = session.query(
+        Message.conversation_id, Message.created_at,
+    ).filter(
+        Message.conversation_id.in_(initial_at),
+        Message.direction == 'inbound',
+    ).all()
+    return {
+        conversation_id for conversation_id, created_at in inbound
+        if created_at is None or created_at >= initial_at[conversation_id]
+    }
+
+
+def preview_followup(session: Session, user: User, experiment: Experiment,
+                     campaign_id: int, template: str) -> dict:
+    """Render follow-up copy with one lead reached by this exact variant."""
+    message_template.validate(template)
+    campaign = (session.query(Campaign)
+                .filter(
+                    Campaign.id == campaign_id,
+                    Campaign.experiment_id == experiment.id,
+                    Campaign.user_id.in_(brokerage_user_ids(session, user)),
+                ).first())
+    if campaign is None:
+        raise LookupError('Experiment variant not found.')
+    initial_at = _variant_initial_outreach(session, campaign.id)
+    replied_ids = _variant_replied_conversations(session, initial_at)
+    unreplied_ids = set(initial_at) - replied_ids
+    lead = (session.query(Lead)
+            .join(Message, Message.conversation_id == Lead.conversation_id)
+            .filter(
+                Lead.campaign_id == campaign.id,
+                Lead.conversation_id.in_(unreplied_ids),
+                Message.campaign_id == campaign.id,
+                Message.event_type == 'outreach.initial',
+                ~Message.status.in_(campaign_service.NON_DELIVERED_STATUSES),
+            )
+            .order_by(Message.created_at, Message.id, Lead.id)
+            .first())
+    if lead is None:
+        return {
+            'available': False,
+            'reached_count': len(initial_at),
+            'unreplied_count': len(unreplied_ids),
+            'rendered_message': '',
+        }
+    owner = session.get(User, campaign.user_id)
+    if owner is None:
+        raise LookupError('Experiment variant owner not found.')
+    return {
+        'available': True,
+        'reached_count': len(initial_at),
+        'unreplied_count': len(unreplied_ids),
+        'lead_id': lead.id,
+        'owner_name': lead.owner_name,
+        'property_address': lead.property_address,
+        'rendered_message': message_template.render(template, lead, owner),
+    }
+
+
 def update_followup(session: Session, user: User, experiment: Experiment,
                     campaign_id: int, payload) -> Experiment:
     """Edit one launched variant until its first follow-up is sent."""
@@ -434,9 +511,10 @@ def update_followup(session: Session, user: User, experiment: Experiment,
     if campaign is None:
         raise LookupError('Experiment variant not found.')
 
+    initial_at = _variant_initial_outreach(session, campaign.id)
     conversations = (session.query(Conversation)
-                     .filter(Conversation.campaign_id == campaign.id)
-                     .with_for_update().all())
+                     .filter(Conversation.id.in_(initial_at))
+                     .with_for_update().all()) if initial_at else []
     conversation_ids = [row.id for row in conversations]
     if conversation_ids and session.query(Message.id).filter(
         Message.conversation_id.in_(conversation_ids),
@@ -444,10 +522,7 @@ def update_followup(session: Session, user: User, experiment: Experiment,
     ).first():
         raise ValueError('This variant has already started its follow-up and is locked.')
 
-    inbound_ids = ({row[0] for row in session.query(Message.conversation_id).filter(
-        Message.conversation_id.in_(conversation_ids),
-        Message.direction == 'inbound',
-    ).distinct().all()} if conversation_ids else set())
+    inbound_ids = _variant_replied_conversations(session, initial_at)
     if campaign.followup_enabled and any(
         row.id not in inbound_ids
         and row.followup_started_at is not None
@@ -459,19 +534,14 @@ def update_followup(session: Session, user: User, experiment: Experiment,
 
     template = (payload.followup_template or '').strip()
     delay = float(payload.followup_delay_hours or DEFAULT_FOLLOWUP_DELAY_HOURS)
+    if payload.send_now and not payload.followup_enabled:
+        raise ValueError('Enable the follow-up before choosing Send now.')
     if payload.followup_enabled:
         message_template.validate(template)
     elif not template:
         template = campaign.followup_template or ''
 
-    initial_rows = (session.query(Message.conversation_id, func.min(Message.created_at))
-                    .filter(
-                        Message.conversation_id.in_(conversation_ids),
-                        Message.campaign_id == campaign.id,
-                        Message.event_type == 'outreach.initial',
-                    ).group_by(Message.conversation_id).all()
-                    if conversation_ids else [])
-    initial_at = dict(initial_rows)
+    send_at = datetime.utcnow()
     for conversation in conversations:
         if conversation.id in inbound_ids:
             conversation.next_followup_at = None
@@ -483,7 +553,9 @@ def update_followup(session: Session, user: User, experiment: Experiment,
                 or datetime.utcnow()
             )
             conversation.followup_started_at = cadence_start
-            conversation.next_followup_at = cadence_start + timedelta(hours=delay)
+            conversation.next_followup_at = (
+                send_at if payload.send_now else cadence_start + timedelta(hours=delay)
+            )
         else:
             conversation.next_followup_at = None
         session.add(conversation)

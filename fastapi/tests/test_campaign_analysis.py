@@ -381,8 +381,29 @@ def test_launched_experiment_followup_can_be_scheduled_until_first_send(
         user_id=owner.id, contact='+13125550302', campaign_id=campaign.id,
         ai_enabled=True, handled_by='bobbie', lead_status='processing',
     )
-    session.add_all([silent, replied])
+    unreached = Conversation(
+        user_id=owner.id, contact='+13125550303', campaign_id=campaign.id,
+        ai_enabled=True, handled_by='bobbie', lead_status='processing',
+    )
+    session.add_all([silent, replied, unreached])
     session.flush()
+    session.add_all([
+        Lead(
+            user_id=owner.id, campaign_id=campaign.id, conversation_id=silent.id,
+            owner_name='Jamie Silent', phone=silent.contact,
+            property_address='301 Silent Street', area='Chicago', signals='expired',
+        ),
+        Lead(
+            user_id=owner.id, campaign_id=campaign.id, conversation_id=replied.id,
+            owner_name='Riley Replied', phone=replied.contact,
+            property_address='302 Reply Road', area='Chicago', signals='probate',
+        ),
+        Lead(
+            user_id=owner.id, campaign_id=campaign.id, conversation_id=unreached.id,
+            owner_name='Taylor Unreached', phone=unreached.contact,
+            property_address='303 Unreached Avenue', area='Chicago', signals='fsbo',
+        ),
+    ])
     session.add_all([
         Message(
             conversation_id=silent.id, campaign_id=campaign.id,
@@ -399,10 +420,31 @@ def test_launched_experiment_followup_can_be_scheduled_until_first_send(
             event_type='message.received', status='received',
             created_at=initial_at + timedelta(hours=1), text='Interested',
         ),
+        Message(
+            conversation_id=unreached.id, campaign_id=campaign.id,
+            direction='outbound', event_type='outreach.initial', status='failed',
+            created_at=initial_at, text='Not accepted by provider',
+        ),
     ])
     session.commit()
 
     path = f'/api/v1/experiments/{experiment.id}/followups/{campaign.id}'
+    preview = client.post(
+        f'/api/v1/experiments/{experiment.id}/variants/{campaign.id}/followup-preview',
+        headers=auth_header(owner.email),
+        json={'followup_template': 'Hi {{first_name}}, checking in about {{address}}.'},
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json() == {
+        'available': True,
+        'reached_count': 2,
+        'unreplied_count': 1,
+        'lead_id': session.query(Lead).filter(Lead.conversation_id == silent.id).one().id,
+        'owner_name': 'Jamie Silent',
+        'property_address': '301 Silent Street',
+        'rendered_message': 'Hi Jamie, checking in about 301 Silent Street.',
+    }
+
     response = client.patch(path, headers=auth_header(owner.email), json={
         'followup_enabled': True,
         'followup_template': 'Hi {{first_name}}, checking in about {{address}}.',
@@ -420,6 +462,21 @@ def test_launched_experiment_followup_can_be_scheduled_until_first_send(
         initial_at + timedelta(hours=48)
     )
     assert session.get(Conversation, replied.id).next_followup_at is None
+    assert session.get(Conversation, unreached.id).next_followup_at is None
+
+    send_now_started = datetime.utcnow()
+    immediate = client.patch(path, headers=auth_header(owner.email), json={
+        'followup_enabled': True,
+        'followup_template': 'Hi {{first_name}}, checking in about {{address}}.',
+        'followup_delay_hours': 48,
+        'send_now': True,
+    })
+    assert immediate.status_code == 200, immediate.text
+    session.expire_all()
+    due_at = session.get(Conversation, silent.id).next_followup_at
+    assert send_now_started <= due_at <= datetime.utcnow()
+    assert session.get(Conversation, replied.id).next_followup_at is None
+    assert session.get(Conversation, unreached.id).next_followup_at is None
 
     session.add(Message(
         conversation_id=silent.id, campaign_id=campaign.id,

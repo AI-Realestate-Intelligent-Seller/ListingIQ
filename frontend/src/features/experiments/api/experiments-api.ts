@@ -1,6 +1,6 @@
 import { getJson, patchJson, postJson } from "@/lib/api/http-client";
 
-import type { Experiment, ExperimentCreateInput, ExperimentFollowupUpdate } from "../types/experiments.types";
+import type { Experiment, ExperimentCreateInput, ExperimentFollowupPreview, ExperimentFollowupUpdate } from "../types/experiments.types";
 
 const EXPERIMENTS = "/experiments";
 
@@ -29,6 +29,19 @@ export function updateExperimentFollowup(
   return patchJson<Experiment, ExperimentFollowupUpdate>(
     `${EXPERIMENTS}/${experimentId}/followups/${campaignId}`,
     input,
+    token,
+  );
+}
+
+export function previewExperimentFollowup(
+  experimentId: number,
+  campaignId: number,
+  followupTemplate: string,
+  token: string,
+): Promise<ExperimentFollowupPreview> {
+  return postJson<ExperimentFollowupPreview, { followup_template: string }>(
+    `${EXPERIMENTS}/${experimentId}/variants/${campaignId}/followup-preview`,
+    { followup_template: followupTemplate },
     token,
   );
 }

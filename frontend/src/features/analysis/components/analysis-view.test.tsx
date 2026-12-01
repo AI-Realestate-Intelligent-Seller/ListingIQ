@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Campaign } from "@/features/campaigns/types/campaigns.types";
@@ -12,6 +12,7 @@ const exportCampaignAnalysisReport = vi.fn();
 const listExperiments = vi.fn();
 const getBrokerOverview = vi.fn();
 const updateExperimentFollowup = vi.fn();
+const previewExperimentFollowup = vi.fn();
 const addExperimentRandomLeads = vi.fn();
 const renameExperiment = vi.fn();
 const { router, navigation } = vi.hoisted(() => ({ router: { push: vi.fn(), replace: vi.fn() }, navigation: { pathname: "/dashboard/broker/analysis" } }));
@@ -41,6 +42,7 @@ vi.mock("@/features/campaigns/api/campaigns-api", () => ({
 vi.mock("@/features/experiments/api/experiments-api", () => ({
   listExperiments: (...args: unknown[]) => listExperiments(...args),
   updateExperimentFollowup: (...args: unknown[]) => updateExperimentFollowup(...args),
+  previewExperimentFollowup: (...args: unknown[]) => previewExperimentFollowup(...args),
   addExperimentRandomLeads: (...args: unknown[]) => addExperimentRandomLeads(...args),
   renameExperiment: (...args: unknown[]) => renameExperiment(...args),
 }));
@@ -89,6 +91,11 @@ describe("AnalysisView", () => {
       total_sent_to_lofty: 0, total_appointments_to_confirm: 0,
     });
     exportCampaignAnalysisReport.mockResolvedValue({ blob: new Blob(["report"]), filename: "campaign-analytics-report.csv" });
+    previewExperimentFollowup.mockResolvedValue({
+      available: true, reached_count: 18, unreplied_count: 12,
+      lead_id: 91, owner_name: "Jamie Owner",
+      property_address: "91 Oak Street", rendered_message: "Checking in, Jamie Owner",
+    });
     Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:report") });
     Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
@@ -148,11 +155,13 @@ describe("AnalysisView", () => {
     };
     listCampaignsWithProgress.mockResolvedValue([row]);
     listExperiments.mockResolvedValue([running]);
-    updateExperimentFollowup.mockResolvedValue({
+    const updated = {
       ...running,
       variants: [{ ...running.variants[0], followup_enabled: true,
         followup_template: "Checking in", followup_delay_hours: 72 }],
-    });
+    };
+    let completeUpdate!: (value: Experiment) => void;
+    updateExperimentFollowup.mockReturnValue(new Promise<Experiment>((resolve) => { completeUpdate = resolve; }));
     render(<AnalysisView />);
 
     await screen.findByRole("heading", { name: "Detail experiment" });
@@ -164,14 +173,21 @@ describe("AnalysisView", () => {
     expect(screen.getByText("FOLLOW-UP SCHEDULE")).toBeTruthy();
     fireEvent.click(screen.getByRole("checkbox", { name: /Send follow-up/i }));
     fireEvent.change(screen.getByRole("textbox", { name: "Variant A follow-up message" }), { target: { value: "Checking in" } });
-    fireEvent.change(screen.getByRole("spinbutton", { name: "Variant A send after" }), { target: { value: "72" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save follow-up" }));
+    expect(await screen.findByText("Jamie Owner")).toBeTruthy();
+    expect(screen.getByText("91 Oak Street")).toBeTruthy();
+    expect(screen.getByText("Checking in, Jamie Owner")).toBeTruthy();
+    expect(previewExperimentFollowup).toHaveBeenLastCalledWith(7, 1, "Checking in", "token");
+    fireEvent.click(screen.getByRole("button", { name: "Send now to all (12)" }));
+    expect(screen.getByRole("status").textContent).toContain("Starting Variant A follow-up for all 12 unreplied owners");
 
     await waitFor(() => expect(updateExperimentFollowup).toHaveBeenCalledWith(7, 1, {
       followup_enabled: true,
       followup_template: "Checking in",
-      followup_delay_hours: 72,
+      followup_delay_hours: 48,
+      send_now: true,
     }, "token"));
+    await act(async () => completeUpdate(updated));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Variant A follow-up queued for 12 owners"));
   });
 
   it("renames an experiment from the detail actions menu", async () => {

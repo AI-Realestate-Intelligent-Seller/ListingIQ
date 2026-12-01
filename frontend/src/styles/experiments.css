@@ -967,8 +967,17 @@
 }
 .experiment-launched-followup-delay { grid-template-columns: auto 72px 1fr !important; align-items: center; }
 .experiment-launched-followup-delay input { width: 72px; padding: 7px; border: 1px solid #d7d1c7; border-radius: 7px; }
-.experiment-launched-followup-card > button { justify-self: end; padding: 7px 11px; border: 1px solid #1d5b4b; border-radius: 7px; background: #1d5b4b; color: #fff; font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }
-.experiment-launched-followup-card > button:disabled { opacity: .55; cursor: not-allowed; }
+.experiment-followup-preview { display: grid; gap: 6px; padding: 10px 11px; border: 1px solid #d7e6df; border-radius: 8px; background: #f5faf7; }
+.experiment-followup-preview > span { color: #1d5b4b; font-size: 8.5px; font-weight: 800; letter-spacing: .12em; }
+.experiment-followup-preview > strong { display: flex; justify-content: space-between; gap: 10px; font-size: 11px; }
+.experiment-followup-preview > strong small { color: #777067; font-size: 9.5px; font-weight: 500; text-align: right; }
+.experiment-followup-preview > p { margin: 0; padding: 9px; border-radius: 7px; background: #fff; color: #35423d; font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
+.experiment-followup-preview > small { color: #777067; font-size: 10px; }
+.experiment-followup-preview > small.error { color: #a13d3d; }
+.experiment-followup-actions { display: flex; justify-content: flex-end; gap: 7px; }
+.experiment-followup-actions > button { padding: 7px 11px; border: 1px solid #1d5b4b; border-radius: 7px; background: #fff; color: #1d5b4b; font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }
+.experiment-followup-actions > button.send-now { background: #1d5b4b; color: #fff; }
+.experiment-followup-actions > button:disabled { opacity: .55; cursor: not-allowed; }
 .experiment-launched-followup-card > p { margin: 0; color: #777067; font-size: 11px; }
 @media (max-width: 800px) {
   .experiment-modal {

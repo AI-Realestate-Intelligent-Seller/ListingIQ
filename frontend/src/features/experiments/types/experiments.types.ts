@@ -41,7 +41,17 @@ export type ExperimentNotContacted = {
 
 export type ExperimentFollowupUpdate = Pick<ExperimentVariantInput,
   "followup_enabled" | "followup_template" | "followup_delay_hours"
->;
+> & { send_now: boolean };
+
+export type ExperimentFollowupPreview = {
+  available: boolean;
+  reached_count: number;
+  unreplied_count: number;
+  lead_id: number | null;
+  owner_name: string | null;
+  property_address: string | null;
+  rendered_message: string;
+};
 
 export type Experiment = Omit<ExperimentCreateInput, "variants" | "launch_now" | "scheduled_at"> & {
   id: number;

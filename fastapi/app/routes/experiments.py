@@ -6,6 +6,8 @@ from ..experiments import scheduler, service
 from ..models import User
 from ..schemas import (
     ExperimentCreateRequest,
+    ExperimentFollowupPreview,
+    ExperimentFollowupPreviewRequest,
     ExperimentFollowupUpdate,
     ExperimentOut,
     ExperimentRandomLeadAdd,
@@ -115,6 +117,30 @@ def update_experiment_followup(
             session, current_user, experiment, campaign_id, payload,
         )
         return service.serialize(updated, session)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+
+@router.post(
+    '/{experiment_id}/variants/{campaign_id}/followup-preview',
+    response_model=ExperimentFollowupPreview,
+)
+def preview_experiment_followup(
+    experiment_id: int,
+    campaign_id: int,
+    payload: ExperimentFollowupPreviewRequest,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Render against one owner actually reached by this exact experiment variant."""
+    _require_access(current_user)
+    try:
+        experiment = service.owned(session, current_user, experiment_id)
+        return service.preview_followup(
+            session, current_user, experiment, campaign_id, payload.followup_template,
+        )
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error))
     except ValueError as error:
