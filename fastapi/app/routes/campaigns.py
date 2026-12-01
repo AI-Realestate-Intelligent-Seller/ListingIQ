@@ -6,13 +6,16 @@ or send another's. The lead pool decides *who* is contacted; this module owns
 *what they are sent* and *how it went*.
 """
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from datetime import date, datetime
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from ..db import SessionLocal
 from ..leads import campaign as campaign_service
 from ..logger import get_logger
-from ..models import User
+from ..models import Campaign, Experiment, User
+from ..reports import exporter as report_exporter
 from .. import cache, query_progress
 from ..schemas import (
     CampaignDetail,
@@ -101,6 +104,113 @@ def campaign_audience_analysis(current_user: User = Depends(get_current_user),
         {'user': current_user.id, 'role': current_user.role},
         lambda: campaign_service.audience_distributions(session, current_user),
     )
+
+
+@router.get('/analysis/report')
+def campaign_analysis_report(
+    format: str = Query('xlsx', pattern='^(csv|xlsx)$'),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    outcome: str = Query('all', pattern='^(all|positive|replied|no_reply)$'),
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Download the role-scoped Campaign Analytics view with its active filters."""
+    _require_access(current_user)
+    rows = [dict(row) for row in _cached_overview(session, current_user)]
+    rows = [row for row in rows if (row.get('delivered') or 0) > 0]
+
+    def included(row: dict) -> bool:
+        sent_at = row.get('sent_at')
+        if isinstance(sent_at, str):
+            try:
+                sent_at = datetime.fromisoformat(sent_at.replace('Z', '+00:00'))
+            except ValueError:
+                sent_at = None
+        sent_date = sent_at.date() if sent_at else None
+        if date_from and (sent_date is None or sent_date < date_from):
+            return False
+        if date_to and (sent_date is None or sent_date > date_to):
+            return False
+        if outcome == 'positive' and not row.get('positive_replies'):
+            return False
+        if outcome == 'replied' and not row.get('replied'):
+            return False
+        if outcome == 'no_reply' and row.get('replied'):
+            return False
+        return True
+
+    rows = [row for row in rows if included(row)]
+    campaign_ids = [row['id'] for row in rows]
+    campaign_models = {
+        item.id: item for item in session.query(Campaign).filter(Campaign.id.in_(campaign_ids)).all()
+    } if campaign_ids else {}
+    experiment_ids = {item.experiment_id for item in campaign_models.values() if item.experiment_id}
+    experiments = {
+        item.id: item for item in session.query(Experiment).filter(Experiment.id.in_(experiment_ids)).all()
+    } if experiment_ids else {}
+    for row in rows:
+        campaign = campaign_models.get(row['id'])
+        experiment = experiments.get(campaign.experiment_id) if campaign else None
+        row.update(
+            experiment_id=experiment.id if experiment else None,
+            experiment_name=experiment.name if experiment else '',
+            experiment_variant=campaign.experiment_variant if campaign else '',
+            goal_notes=experiment.goal_notes if experiment else '',
+        )
+
+    filters = {
+        'date_from': date_from,
+        'date_to': date_to,
+        'outcome_label': {
+            'all': 'All results', 'positive': 'Has positive replies',
+            'replied': 'Has any replies', 'no_reply': 'Outreached, no replies',
+        }[outcome],
+    }
+    content = (report_exporter.campaign_csv(rows, filters) if format == 'csv'
+               else report_exporter.campaign_xlsx(rows, filters))
+    media_type = ('text/csv; charset=utf-8' if format == 'csv'
+                  else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={'Content-Disposition': f'attachment; filename="campaign-analytics-report.{format}"'},
+    )
+
+
+@router.get('/report')
+def campaigns_report(
+    format: str = Query('xlsx', pattern='^(csv|xlsx)$'),
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Download every role-scoped campaign displayed in the Campaigns tab."""
+    _require_access(current_user)
+    rows = [dict(row) for row in _cached_overview(session, current_user)]
+    campaign_ids = [row['id'] for row in rows]
+    campaign_models = {
+        item.id: item for item in session.query(Campaign).filter(Campaign.id.in_(campaign_ids)).all()
+    } if campaign_ids else {}
+    experiment_ids = {item.experiment_id for item in campaign_models.values() if item.experiment_id}
+    experiments = {
+        item.id: item for item in session.query(Experiment).filter(Experiment.id.in_(experiment_ids)).all()
+    } if experiment_ids else {}
+    for row in rows:
+        campaign = campaign_models.get(row['id'])
+        experiment = experiments.get(campaign.experiment_id) if campaign else None
+        row.update(
+            experiment_id=experiment.id if experiment else None,
+            experiment_name=experiment.name if experiment else '',
+            experiment_variant=campaign.experiment_variant if campaign else '',
+            goal_notes=experiment.goal_notes if experiment else '',
+        )
+    content = (report_exporter.campaigns_csv(rows) if format == 'csv'
+               else report_exporter.campaigns_xlsx(rows))
+    media_type = ('text/csv; charset=utf-8' if format == 'csv'
+                  else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    return Response(content=content, media_type=media_type, headers={
+        'Content-Disposition': f'attachment; filename="campaigns-report.{format}"',
+    })
 
 
 def _create_draft_job(job_id: str, user_id: int, payload: dict) -> None:

@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from sqlalchemy.orm import Session
 
 from ..leads import campaign as campaign_service
@@ -19,6 +19,7 @@ from .. import cache, query_progress
 from ..db import SessionLocal
 from ..leads import catalog
 from ..leads import events as lead_events
+from ..leads import exporter as lead_exporter
 from ..leads import service as leads_service
 from ..leads import uploads
 from ..leads.importer import MAPPABLE_FIELDS
@@ -99,6 +100,53 @@ def list_leads(
     return _lead_pool_payload(
         session, current_user, search, address, signal, stage, state, city, zip_code,
         north, south, east, west, polygon_points,
+    )
+
+
+@router.get('/export')
+def export_unreachable_leads(
+    stage: str = Query(..., regex='^(not_mobile|no_address)$'),
+    format: str = Query('csv', regex='^(csv|xlsx)$'),
+    search: str = '',
+    address: list[str] = Query(default=[]),
+    signal: list[str] = Query(default=[]),
+    state: list[str] = Query(default=[]),
+    city: list[str] = Query(default=[]),
+    zip_code: list[str] = Query(default=[], alias='zip'),
+    north: float | None = Query(None, ge=-90, le=90),
+    south: float | None = Query(None, ge=-90, le=90),
+    east: float | None = Query(None, ge=-180, le=180),
+    west: float | None = Query(None, ge=-180, le=180),
+    polygon: str = Query(''),
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Download one unreachable list, honoring the Lead Pool's active filters."""
+    _require_access(current_user)
+    try:
+        leads_service.validate_bounds(north, south, east, west)
+        polygon_points = leads_service.validate_polygon(json.loads(polygon)) if polygon else None
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=422, detail='polygon must be valid JSON.')
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+    leads_service.sync_activity(session, brokerage_user_ids(session, current_user))
+    leads = leads_service.list_leads(
+        session, current_user, search, signal, stage, state, city, zip_code,
+        north, south, east, west, polygon_points, addresses=address,
+    )
+    slug = 'no-mobile-line' if stage == 'not_mobile' else 'no-address'
+    if format == 'xlsx':
+        content = lead_exporter.xlsx_bytes(leads)
+        media_type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    else:
+        content = lead_exporter.csv_bytes(leads)
+        media_type = 'text/csv; charset=utf-8'
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={'Content-Disposition': f'attachment; filename="{slug}-leads.{format}"'},
     )
 
 

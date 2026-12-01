@@ -2,6 +2,7 @@ import type { Booking, LeadStatus, QueueStatus } from "@/features/sms/types/sms.
 
 /** The decision the assignee has recorded on a replied lead. */
 export type FollowUpState = "pending" | "accepted" | "declined";
+export type FollowUpCategory = "replied" | "leads" | "opt_out" | "all";
 
 /** Why a thread is on the follow-up list, in the order the API triages them. */
 export type FollowUpReason =

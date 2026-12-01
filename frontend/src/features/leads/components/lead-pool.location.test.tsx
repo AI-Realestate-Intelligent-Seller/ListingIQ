@@ -2,10 +2,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LeadPool } from "./lead-pool";
-import { fetchLeadPool, messageLead } from "../api/leads-api";
+import { exportLeadPool, fetchLeadPool, messageLead } from "../api/leads-api";
 import type { Lead } from "../types/leads.types";
 import {
   getByCity,
+  getByCounty,
   getByZip,
   getCities,
   getFilterData,
@@ -24,6 +25,7 @@ vi.mock("@/features/dashboard/components/notification-bell", () => ({ Notificati
 vi.mock("@/features/campaigns/api/campaigns-api", () => ({ createCampaignDraft: vi.fn() }));
 vi.mock("../api/leads-api", () => ({
   deleteLeads: vi.fn(),
+  exportLeadPool: vi.fn(),
   fetchLeadPool: vi.fn(),
   importLeads: vi.fn(),
   messageLead: vi.fn(),
@@ -39,6 +41,7 @@ vi.mock("@/lib/location/getstates", async (importOriginal) => {
     getAllZipCodes: vi.fn(() => Promise.resolve([])),
     getCities: vi.fn(),
     getByCity: vi.fn(() => Promise.resolve({ states: [], zipcodes: [] })),
+    getByCounty: vi.fn(() => Promise.resolve({ states: [], zipcodes: [] })),
     getByZip: vi.fn(() => Promise.resolve({ states: [], cities: [], zipcodes: [] })),
     resolveLocation: vi.fn(),
     getBoundary: vi.fn(() => Promise.resolve(null)),
@@ -92,6 +95,10 @@ const californiaZips = [
 
 beforeEach(() => {
   vi.mocked(fetchLeadPool).mockResolvedValue(emptyPool);
+  vi.mocked(exportLeadPool).mockResolvedValue({
+    blob: new Blob(["export"]),
+    filename: "no-mobile-line-leads.csv",
+  });
   vi.mocked(getFilterData).mockResolvedValue({
     states: ["Arizona,AZ", "California,CA", "Illinois,IL", "Pennsylvania,PA"],
     cities: ["Alpine", "Chicago", "Erie", "Pittsburgh"],
@@ -173,6 +180,7 @@ beforeEach(() => {
           }
       : { states: [], zipcodes: [] },
   );
+  vi.mocked(getByCounty).mockResolvedValue({ states: [], zipcodes: [] });
 });
 
 afterEach(() => cleanup());
@@ -558,5 +566,26 @@ describe("LeadPool dependent location filters", () => {
     expect(screen.queryByText("1 lead selected")).toBeNull();
     expect(screen.queryByRole("button", { name: /Create campaign/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Filter by stage" })).toBeNull();
+
+    const createObjectUrl = vi.fn(() => "blob:lead-export");
+    const revokeObjectUrl = vi.fn();
+    const clickDownload = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: createObjectUrl });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revokeObjectUrl });
+
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    await waitFor(() => expect(exportLeadPool).toHaveBeenCalledWith(
+      expect.objectContaining({ stage: "not_mobile" }), "csv", "test-token",
+    ));
+    expect(clickDownload).toHaveBeenCalled();
+    expect(revokeObjectUrl).toHaveBeenCalledWith("blob:lead-export");
+
+    fireEvent.click(screen.getByRole("tab", { name: /Missing address 2/ }));
+    await waitFor(() => expect(screen.getByText("Export No Address leads")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Export XLSX" }));
+    await waitFor(() => expect(exportLeadPool).toHaveBeenCalledWith(
+      expect.objectContaining({ stage: "no_address" }), "xlsx", "test-token",
+    ));
+    clickDownload.mockRestore();
   });
 });

@@ -12,7 +12,7 @@ import {
 } from "@/features/auth/lib/auth-storage";
 import { endSession, markActivity, watchSession } from "@/features/auth/lib/session-guard";
 import type { AuthUser, BrokerageOverview, DirectoryMember, InvitableRole } from "@/features/auth/types/auth.types";
-import { createInvitation, getBrokerageOverview, getTeamDirectory } from "@/features/auth/api/auth-api";
+import { createInvitation, exportBrokerageOverviewReport, getBrokerageOverview, getTeamDirectory } from "@/features/auth/api/auth-api";
 import { CampaignsView } from "@/features/campaigns/components/campaigns-view";
 import { AnalysisView } from "@/features/analysis/components/analysis-view";
 import { FollowUpsBoard } from "@/features/followups/components/followups-board";
@@ -20,8 +20,9 @@ import type { FollowUpCategory } from "@/features/followups/components/followups
 import { LeadPool } from "@/features/leads/components/lead-pool";
 import { AssignmentsView } from "@/features/assignments/components/assignments-view";
 import { AgentLeadsView } from "@/features/assignments/components/agent-leads-view";
-import { getAgentOverview, getBrokerOverviewWithProgress, getMyBroker } from "@/features/assignments/api/assignments-api";
+import { exportAgentOverviewReport, exportBrokerOverviewReport, getAgentOverview, getBrokerOverviewWithProgress, getMyBroker } from "@/features/assignments/api/assignments-api";
 import type { AgentOverview, BrokerOverview, DashboardCommunicationTotals } from "@/features/assignments/types/assignments.types";
+import { downloadBlobFile } from "@/lib/download-file";
 import { CalendarContainer } from "@/features/calendar/calendar-container";
 import { PersonaView, UnsavedChangesDialog } from "@/features/personas/components/persona-view";
 import { NotificationBell} from "./notification-bell";
@@ -315,6 +316,8 @@ export function DashboardView() {
   const [brokerOverview, setBrokerOverview] = useState<BrokerOverview | null>(null);
   const [brokerOverviewError, setBrokerOverviewError] = useState("");
   const [brokerOverviewProgress, setBrokerOverviewProgress] = useState<QueryProgress<BrokerOverview> | null>(null);
+  const [overviewReportFormat, setOverviewReportFormat] = useState<"csv" | "xlsx" | null>(null);
+  const [overviewReportError, setOverviewReportError] = useState("");
 
   useEffect(() => {
     const session = readAuthSession();
@@ -681,6 +684,26 @@ useEffect(() => {
     router.replace("/login");
   }
 
+  async function downloadOverviewReport(format: "csv" | "xlsx"): Promise<void> {
+    const session = readAuthSession();
+    if (!session || overviewReportFormat) return;
+    setOverviewReportFormat(format);
+    try {
+      const request = session.user.role === "hob"
+        ? exportBrokerageOverviewReport
+        : session.user.role === "broker"
+          ? exportBrokerOverviewReport
+          : exportAgentOverviewReport;
+      const file = await request(format, session.access_token);
+      downloadBlobFile(file, `overview-report.${format}`);
+      setOverviewReportError("");
+    } catch (error) {
+      setOverviewReportError(error instanceof Error ? error.message : "Could not download the overview report.");
+    } finally {
+      setOverviewReportFormat(null);
+    }
+  }
+
   if (!user) return null;
 
   const brokerageDomain = user.email.split("@")[1];
@@ -874,6 +897,11 @@ useEffect(() => {
             </div>
 
             <div className="dashboard-header-actions">
+              <div className="report-actions" aria-label="Overview report">
+                <span>Report</span>
+                <button type="button" onClick={() => void downloadOverviewReport("csv")} disabled={overviewReportFormat !== null || !(hobOverview || brokerOverview || agentOverview)}>{overviewReportFormat === "csv" ? "Preparing…" : "CSV"}</button>
+                <button type="button" onClick={() => void downloadOverviewReport("xlsx")} disabled={overviewReportFormat !== null || !(hobOverview || brokerOverview || agentOverview)}>{overviewReportFormat === "xlsx" ? "Preparing…" : "XLSX"}</button>
+              </div>
               <NotificationBell />
               <div className="dashboard-avatar" aria-label={user.full_name}>
                 {user.first_name.charAt(0)}{user.last_name.charAt(0)}
@@ -991,6 +1019,7 @@ useEffect(() => {
         {pendingPersonaNavigation ? <UnsavedChangesDialog onStay={() => setPendingPersonaNavigation(null)} onDiscard={() => { const action = pendingPersonaNavigation; personaDirtyRef.current = false; setPendingPersonaNavigation(null); navigateDashboard(action); }} /> : null}
         {view === "overview" ? (
         <>
+        {overviewReportError ? <p className="sms-toast error" role="alert">{overviewReportError}</p> : null}
         {user.role === "hob" && hobOverview ? <CommunicationSummaryCards totals={hobOverview} onOpenPositiveLeads={() => { setFollowUpCategory("leads"); navigateDashboard({ view: "followups" }); }} /> : null}
         {user.role === "broker" && brokerOverview ? <CommunicationSummaryCards totals={brokerOverview} onOpenPositiveLeads={() => { setFollowUpCategory("leads"); navigateDashboard({ view: "followups" }); }} /> : null}
         <section className="dashboard-panel">

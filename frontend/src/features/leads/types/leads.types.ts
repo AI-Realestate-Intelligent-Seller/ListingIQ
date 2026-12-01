@@ -36,6 +36,7 @@ export type Lead = {
   id: number;
   owner_name: string | null;
   phone: string | null;
+  phone_line_type?: string | null;
   phone_numbers: {
     phone: string;
     dnc: boolean;

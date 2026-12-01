@@ -8,6 +8,7 @@ import { AnalysisView } from "./analysis-view";
 
 const listCampaignsWithProgress = vi.fn();
 const fetchCampaignAudienceAnalysis = vi.fn();
+const exportCampaignAnalysisReport = vi.fn();
 const listExperiments = vi.fn();
 const getBrokerOverview = vi.fn();
 const updateExperimentFollowup = vi.fn();
@@ -35,6 +36,7 @@ vi.mock("@/features/experiments/components/experiment-workspace", () => ({
 vi.mock("@/features/campaigns/api/campaigns-api", () => ({
   listCampaignsWithProgress: (...args: unknown[]) => listCampaignsWithProgress(...args),
   fetchCampaignAudienceAnalysis: (...args: unknown[]) => fetchCampaignAudienceAnalysis(...args),
+  exportCampaignAnalysisReport: (...args: unknown[]) => exportCampaignAnalysisReport(...args),
 }));
 vi.mock("@/features/experiments/api/experiments-api", () => ({
   listExperiments: (...args: unknown[]) => listExperiments(...args),
@@ -86,6 +88,22 @@ describe("AnalysisView", () => {
       total_leads_opted_out: 0, total_positive_leads: 9, total_other_reply_leads: 9,
       total_sent_to_lofty: 0, total_appointments_to_confirm: 0,
     });
+    exportCampaignAnalysisReport.mockResolvedValue({ blob: new Blob(["report"]), filename: "campaign-analytics-report.csv" });
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:report") });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+  });
+
+  it("downloads campaign reports with the active filters", async () => {
+    render(<AnalysisView />);
+    await screen.findByText("Experiments", { selector: ".analysis-summary span" });
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-11-01" } });
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-30" } });
+    fireEvent.click(screen.getByRole("button", { name: "CSV" }));
+
+    await waitFor(() => expect(exportCampaignAnalysisReport).toHaveBeenCalledWith({
+      dateFrom: "2026-11-01", dateTo: "2026-11-30", outcome: "all",
+    }, "csv", "token"));
   });
 
   it("groups different variant messages by their persisted experiment", async () => {
@@ -102,6 +120,23 @@ describe("AnalysisView", () => {
     expect(screen.getByText("VARIANT A")).toBeTruthy();
     expect(screen.getByText("VARIANT B")).toBeTruthy();
     expect(screen.getAllByText(/Alex/).length).toBeGreaterThanOrEqual(2);
+    const metricStrip = document.querySelector(".analysis-metric-strip") as HTMLElement;
+    const positiveRate = within(metricStrip).getByText("Positive reply rate").closest("div");
+    expect(within(positiveRate as HTMLElement).getByText("16.7%")).toBeTruthy();
+  });
+
+  it("shows the saved goal and notes in the experiment detail card", async () => {
+    const row = campaign(1, "Hi {{first_name}}", "Goal experiment · Variant A");
+    const current = experiment(7, "Goal experiment", [row]);
+    current.goal_notes = "Learn which opening earns more replies.\nKeep the tone conversational.";
+    listCampaignsWithProgress.mockResolvedValue([row]);
+    listExperiments.mockResolvedValue([current]);
+
+    render(<AnalysisView />);
+
+    const goal = await screen.findByRole("region", { name: "Experiment goal and notes" });
+    expect(within(goal).getByText("GOAL / NOTES")).toBeTruthy();
+    expect(goal.querySelector("p")?.textContent).toBe(current.goal_notes);
   });
 
   it("opens launched follow-up editing outside the experiment detail card", async () => {

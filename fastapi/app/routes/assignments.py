@@ -3,7 +3,7 @@
 import json
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from ..core.email import EmailDeliveryError, send_lead_assigned_email
@@ -13,6 +13,7 @@ from ..leads import events as lead_events
 from ..leads.response_analytics import get_agent_response_analytics
 from ..leads.service import serialize
 from ..models import Booking, Campaign, Conversation, Lead, Message, User
+from ..reports import exporter as report_exporter
 from .. import cache, query_progress
 from ..reminder.notification import notify_user
 from ..schemas import LeadAssignmentRequest, LeadAssignmentStageRequest
@@ -219,6 +220,24 @@ def broker_overview(
     """Campaign, assignment, and booking metrics for an Area Broker."""
     _require_broker(current_user)
     return _broker_overview_payload(session, current_user)
+
+
+@router.get('/overview/report')
+def broker_overview_report(
+    format: str = Query('xlsx', pattern='^(csv|xlsx)$'),
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Download the same campaign and assignment metrics shown on broker Overview."""
+    _require_broker(current_user)
+    metrics = _broker_overview_payload(session, current_user)
+    content = (report_exporter.overview_csv('broker', metrics) if format == 'csv'
+               else report_exporter.overview_xlsx('broker', metrics))
+    media_type = ('text/csv; charset=utf-8' if format == 'csv'
+                  else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    return Response(content=content, media_type=media_type, headers={
+        'Content-Disposition': f'attachment; filename="overview-report.{format}"',
+    })
 
 
 def _broker_overview_payload(session: Session, current_user: User, progress=None) -> dict:
@@ -530,6 +549,24 @@ def my_assignment_overview(
                 'reply_rate'
             ],
     }
+
+
+@router.get('/mine/overview/report')
+def my_assignment_overview_report(
+    format: str = Query('xlsx', pattern='^(csv|xlsx)$'),
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Download the same assignment metrics shown on agent Overview."""
+    metrics = my_assignment_overview(current_user=current_user, session=session)
+    content = (report_exporter.overview_csv('agent', metrics) if format == 'csv'
+               else report_exporter.overview_xlsx('agent', metrics))
+    media_type = ('text/csv; charset=utf-8' if format == 'csv'
+                  else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    return Response(content=content, media_type=media_type, headers={
+        'Content-Disposition': f'attachment; filename="overview-report.{format}"',
+    })
+
 
 @router.get('/my-broker')
 def get_my_broker(

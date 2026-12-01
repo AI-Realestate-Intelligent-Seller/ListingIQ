@@ -16,13 +16,14 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from .. import cache, query_progress
 from ..db import SessionLocal
 from ..leads import address as address_key
+from ..followups import exporter as followup_exporter
 from ..leads.catalog import signal_label
 from ..leads.service import split_signals
 from ..location.geocoding_service import build_query
@@ -337,6 +338,69 @@ def list_followups(
     """
     _require_access(current_user)
     return _cached_followups(session, current_user, state, campaign_id, scope)
+
+
+def _is_opted_out(row: dict) -> bool:
+    return row['lead_status'] == 'dnc' or row['dnc_alert'] or row['reason'] == 'opted_out'
+
+
+def _is_positive_lead(row: dict) -> bool:
+    return row['reply_count'] > 0 and not _is_opted_out(row) and (
+        row['sent_to_lofty'] or row['meeting_booked'] or
+        row['lead_status'] in {'interested', 'ready_to_sell', 'location_discussion'}
+    )
+
+
+def _export_category_rows(rows: list[dict], category: str) -> list[dict]:
+    if category == 'leads':
+        return [row for row in rows if _is_positive_lead(row)]
+    if category == 'replied':
+        return [row for row in rows
+                if row['reply_count'] > 0 and not _is_positive_lead(row)
+                and not _is_opted_out(row)]
+    if category == 'opt_out':
+        return [row for row in rows if _is_opted_out(row)]
+    return rows
+
+
+@router.get('/export')
+def export_followups(
+    category: str = Query(..., regex='^(replied|leads|opt_out|all)$'),
+    format: str = Query('csv', regex='^(csv|xlsx)$'),
+    search: str = '',
+    campaign_id: list[int] = Query(default=[]),
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Export the current Follow-ups category with complete thread evidence."""
+    _require_access(current_user)
+    rows = _export_category_rows(
+        _followups_payload(session, current_user, None, None, 'all'), category,
+    )
+    if campaign_id:
+        wanted_campaigns = set(campaign_id)
+        rows = [row for row in rows if row['campaign_id'] in wanted_campaigns]
+    needle = search.strip().lower()
+    if needle:
+        rows = [row for row in rows if any(
+            needle in str(row.get(field) or '').lower()
+            for field in ('name', 'contact', 'property_address')
+        )]
+
+    data = followup_exporter.dataset(
+        session, rows, category, brokerage_user_ids(session, current_user),
+    )
+    if format == 'xlsx':
+        content = followup_exporter.xlsx_bytes(data)
+        media_type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    else:
+        content = followup_exporter.csv_bytes(data)
+        media_type = 'text/csv; charset=utf-8'
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={'Content-Disposition': f'attachment; filename="followups-{category}.{format}"'},
+    )
 
 
 def _followups_cache_key(user: User, state: str | None, campaign_id: int | None, scope: str):

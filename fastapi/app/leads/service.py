@@ -335,6 +335,7 @@ def serialize(lead: Lead, now: datetime | None = None) -> dict:
         'owner_name': lead.owner_name,
         'phone': lead.phone,
         'phone_numbers': lead_phone_numbers(lead),
+        'phone_line_type': lead.phone_line_type,
         'property_address': lead.property_address,
         'area': lead.area,
         'latitude': lead.latitude,

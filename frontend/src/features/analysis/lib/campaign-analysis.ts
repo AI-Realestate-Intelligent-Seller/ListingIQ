@@ -10,6 +10,7 @@ export type AnalysisMetrics = {
   notReached: number;
   deliveryRate: number | null;
   replyRate: number | null;
+  positiveReplyRate: number | null;
 };
 
 export type TemplateVariant = {
@@ -42,17 +43,19 @@ export function campaignMetrics(campaigns: Campaign[]): AnalysisMetrics {
   );
   const delivered = Math.min(totals.delivered, totals.recipients);
   const replied = Math.min(totals.replied, delivered);
+  const positiveReplies = Math.min(totals.positiveReplies, replied);
 
   return {
     recipients: totals.recipients,
     delivered,
     replied,
-    positiveReplies: Math.min(totals.positiveReplies, replied),
+    positiveReplies,
     deliveredWithoutReply: Math.max(delivered - replied, 0),
     notReached: Math.max(totals.recipients - delivered, 0),
     deliveryRate: totals.recipients ? delivered / totals.recipients : null,
     // Template performance is measured only among owners the provider reached.
     replyRate: delivered ? replied / delivered : null,
+    positiveReplyRate: delivered ? positiveReplies / delivered : null,
   };
 }
 

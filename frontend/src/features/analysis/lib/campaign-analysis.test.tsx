@@ -80,6 +80,7 @@ describe("campaign template analysis", () => {
       notReached: 20,
       deliveryRate: 0.8,
       replyRate: 0.15,
+      positiveReplyRate: 0.05,
     });
   });
 });

@@ -1,4 +1,4 @@
-import { getJson, patchJson, postJson } from "@/lib/api/http-client";
+import { getBlob, getJson, patchJson, postJson } from "@/lib/api/http-client";
 import { loadQueryWithProgress, type QueryProgress } from "@/lib/api/query-progress";
 import type { AgentOverview, AssignmentLead, AssignmentStage, AssignmentsResponse, BrokerOverview, BrokerSummary, MyAssignedLeadsResponse } from "../types/assignments.types";
 
@@ -44,8 +44,16 @@ export function getAgentOverview(token: string, signal?: AbortSignal): Promise<A
   return getJson<AgentOverview>("/assignments/mine/overview", token, signal);
 }
 
+export function exportAgentOverviewReport(format: "csv" | "xlsx", token: string) {
+  return getBlob(`/assignments/mine/overview/report?format=${format}`, token);
+}
+
 export function getBrokerOverview(token: string, signal?: AbortSignal): Promise<BrokerOverview> {
   return getJson<BrokerOverview>("/assignments/overview", token, signal);
+}
+
+export function exportBrokerOverviewReport(format: "csv" | "xlsx", token: string) {
+  return getBlob(`/assignments/overview/report?format=${format}`, token);
 }
 
 export function getBrokerOverviewWithProgress(

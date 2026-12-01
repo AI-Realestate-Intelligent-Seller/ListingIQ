@@ -1,9 +1,13 @@
 """Tests for the Follow-ups board: only replied threads, and the decisions on them."""
 
+import csv
+import io
+import json
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
+from openpyxl import load_workbook
 
 from app.models import Booking, Conversation, Lead, Message, User
 from app.sms import service
@@ -106,6 +110,80 @@ def test_all_scope_includes_replied_and_silent_conversations(client, make_user, 
     assert set(by_id) == {replied_id, silent_id}
     assert by_id[replied_id]['reply_count'] == 1
     assert by_id[silent_id]['reply_count'] == 0
+
+
+def test_followup_exports_match_categories_and_include_full_details(
+    client, make_user, auth_header, session, sent_sms,
+):
+    broker = make_user(BROKER_EMAIL, role='broker')
+    headers = auth_header(BROKER_EMAIL)
+    contacts = [CONTACT, SECOND_CONTACT, '+13125848530', '+13125848531']
+    names = ['Other Reply', 'Positive Lead', 'Opted Out', 'Silent Owner']
+    ids = [start_conversation(client, headers, contact=contact, name=name,
+                              property_address=f'{index} Export Ave, Austin, TX')
+           for index, (contact, name) in enumerate(zip(contacts, names), start=1)]
+    for contact in contacts[:3]:
+        owner_replies(client, f'Reply from {contact}', contact)
+
+    positive = session.get(Conversation, ids[1])
+    positive.lead_status = 'interested'
+    opted_out = session.get(Conversation, ids[2])
+    opted_out.lead_status = 'dnc'
+    opted_out.dnc_alert = True
+    session.add(Lead(
+        user_id=broker.id,
+        owner_name='Positive Lead',
+        phone=contacts[1],
+        property_address='2 Export Ave, Austin, TX',
+        area='Austin',
+        conversation_id=ids[1],
+        signals='high_equity',
+        outreach_reason='High equity owner',
+        details=json.dumps({'beds': 3, 'emails': ['owner@example.test']}),
+        score=82,
+    ))
+    session.add(Booking(
+        user_id=broker.id,
+        phone=contacts[1],
+        name='Positive Lead',
+        title='Property consultation',
+        location_address='2 Export Ave, Austin, TX',
+        start_at=datetime.utcnow() + timedelta(days=1),
+        end_at=datetime.utcnow() + timedelta(days=1, minutes=30),
+    ))
+    session.commit()
+
+    expected = {
+        'replied': {'Other Reply'},
+        'leads': {'Positive Lead'},
+        'opt_out': {'Opted Out'},
+        'all': set(names),
+    }
+    for category, expected_names in expected.items():
+        response = client.get(
+            f'{FOLLOWUPS_URL}/export', headers=headers,
+            params={'category': category, 'format': 'csv'},
+        )
+        assert response.status_code == 200, response.text
+        exported = list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))))
+        assert {row['Owner Name'] for row in exported} == expected_names
+
+    response = client.get(
+        f'{FOLLOWUPS_URL}/export', headers=headers,
+        params={'category': 'leads', 'format': 'xlsx'},
+    )
+    assert response.status_code == 200, response.text
+    workbook = load_workbook(io.BytesIO(response.content), read_only=True)
+    assert workbook.sheetnames == [
+        'Conversations', 'Properties', 'Property Details', 'Messages', 'Appointments',
+    ]
+    assert len(list(workbook['Conversations'].iter_rows(values_only=True))) == 2
+    assert len(list(workbook['Properties'].iter_rows(values_only=True))) == 2
+    details = list(workbook['Property Details'].iter_rows(values_only=True))
+    assert ('beds', '3') in {(row[2], row[3]) for row in details[1:]}
+    messages = list(workbook['Messages'].iter_rows(values_only=True))
+    assert any(row[3] == 'inbound' and 'Reply from' in row[7] for row in messages[1:])
+    assert len(list(workbook['Appointments'].iter_rows(values_only=True))) == 2
 
 
 def test_agent_all_scope_only_includes_assigned_conversations(

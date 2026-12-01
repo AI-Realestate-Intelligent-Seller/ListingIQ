@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { RetrievalProgress } from "@/components/loading/retrieval-progress";
-import { fetchCampaignAudienceAnalysis, listCampaignsWithProgress } from "@/features/campaigns/api/campaigns-api";
+import { exportCampaignAnalysisReport, fetchCampaignAudienceAnalysis, listCampaignsWithProgress } from "@/features/campaigns/api/campaigns-api";
 import type { Campaign, CampaignAudienceDistribution } from "@/features/campaigns/types/campaigns.types";
 import { getBrokerageOverview } from "@/features/auth/api/auth-api";
 import { readAuthSession } from "@/features/auth/lib/auth-storage";
@@ -21,6 +21,7 @@ import { ExperimentRandomLeadEditor } from "@/features/experiments/components/ex
 import type { Experiment } from "@/features/experiments/types/experiments.types";
 import { ApiRequestError } from "@/lib/api/http-client";
 import type { QueryProgress } from "@/lib/api/query-progress";
+import { downloadBlobFile } from "@/lib/download-file";
 
 import { campaignMetrics, groupCampaignsByExperiment, type AnalysisMetrics, type TemplateVariant } from "../lib/campaign-analysis";
 
@@ -108,6 +109,7 @@ function MetricStrip({ metrics }: { metrics: AnalysisMetrics }) {
     <div><span>Not replied</span><strong>{Math.max(metrics.delivered - metrics.replied, 0).toLocaleString()}</strong></div>
     <div><span>Positive</span><strong>{metrics.positiveReplies.toLocaleString()}</strong></div>
     <div><span>Reply rate</span><strong>{percent(metrics.replyRate)}</strong></div>
+    <div><span>Positive reply rate</span><strong>{percent(metrics.positiveReplyRate)}</strong></div>
   </div>;
 }
 
@@ -209,6 +211,7 @@ export function AnalysisView() {
   const [showCreate, setShowCreate] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
+  const [reportFormat, setReportFormat] = useState<"csv" | "xlsx" | null>(null);
   const [loadProgress, setLoadProgress] = useState<QueryProgress<Campaign[]> | null>(null);
   const [followupEditorExperimentId, setFollowupEditorExperimentId] = useState<number | null>(null);
   const [randomLeadEditorExperimentId, setRandomLeadEditorExperimentId] = useState<number | null>(null);
@@ -390,10 +393,27 @@ export function AnalysisView() {
     router.replace(`${analysisBase}/comparison/${mode === "templates" ? "experiments" : "campaigns"}${query}`, { scroll: false });
   }
 
+  async function downloadReport(format: "csv" | "xlsx"): Promise<void> {
+    if (reportFormat) return;
+    setReportFormat(format);
+    try {
+      const file = await exportCampaignAnalysisReport({ dateFrom, dateTo, outcome: outcomeFilter }, format, token);
+      downloadBlobFile(file, `campaign-analytics-report.${format}`);
+      setErrorMessage("");
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : "Could not download the campaign analytics report.");
+    } finally {
+      setReportFormat(null);
+    }
+  }
+
   return <section className="analysis-view">
     <header className="analysis-header">
       <div><span className="sms-eyebrow">A/B/N TESTING</span><h1 className="view-title">Analysis</h1><p>See which message was sent, who received it, and what happened next.</p></div>
-      <div className="analysis-header-actions"><button type="button" className="button" onClick={() => { setShowCreate(true); openManagementRoute("drafted", "new"); }}>+ New experiment</button><NotificationBell /></div>
+      <div className="analysis-header-actions">
+        <div className="report-actions" aria-label="Campaign analytics report"><span>Report</span><button type="button" onClick={() => void downloadReport("csv")} disabled={isLoading || !analyzedCampaigns.length || reportFormat !== null}>{reportFormat === "csv" ? "Preparing…" : "CSV"}</button><button type="button" onClick={() => void downloadReport("xlsx")} disabled={isLoading || !analyzedCampaigns.length || reportFormat !== null}>{reportFormat === "xlsx" ? "Preparing…" : "XLSX"}</button></div>
+        <button type="button" className="button" onClick={() => { setShowCreate(true); openManagementRoute("drafted", "new"); }}>+ New experiment</button><NotificationBell />
+      </div>
     </header>
 
     <section className="analysis-general-filters" aria-label="Filter experiments">
@@ -442,6 +462,11 @@ export function AnalysisView() {
             <div><span>EXPERIMENT DETAIL</span><h2>{activeVariant.name}</h2><p>Experiment #{experimentNumberByKey.get(activeVariant.key)} · {activeVariant.campaigns.length} campaign runs · {activeVariant.messages.length} message variants</p></div>
             <div className="analysis-detail-actions"><a className="analysis-conversation-link" href={dashboardPath(session?.user.role ?? "broker", { view: "followups", campaign_ids: activeVariant.campaigns.map((campaign) => campaign.id).sort((a, b) => a - b) })}>View all conversations</a><label className="analysis-compare-check"><input type="checkbox" checked={templateSelection.includes(activeVariant.key)} onChange={() => { const next = toggleValue(templateSelection, activeVariant.key); setTemplateSelection(next); setCompareMode("templates"); recordComparison("templates", next); }} /> Select experiment to compare</label>{activeExperiment ? <ExperimentDetailMenu experiment={activeExperiment} token={token} onEditFollowup={() => { setRandomLeadEditorExperimentId(null); setFollowupEditorExperimentId(activeExperiment.id); }} onAddRandomLeads={() => { setFollowupEditorExperimentId(null); setRandomLeadEditorExperimentId(activeExperiment.id); }} onRenamed={(updated) => setExperiments((rows) => rows.map((row) => row.id === updated.id ? updated : row))} onError={setErrorMessage} /> : null}</div>
           </header>
+
+          {activeExperiment?.goal_notes.trim() ? <section className="analysis-experiment-goal" aria-label="Experiment goal and notes">
+            <span>GOAL / NOTES</span>
+            <p>{activeExperiment.goal_notes}</p>
+          </section> : null}
 
           <section className="analysis-message-story">
             {activeVariant.messages.map((message) => <div key={`${message.campaignId}-${message.label}`}><span>{message.label.toUpperCase()}</span><pre>{message.template}</pre><small>Example</small><pre>{exampleMessage(message.template)}</pre></div>)}

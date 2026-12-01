@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { listFollowUps, setFollowUpStatus } from "../api/followups-api";
+import { exportFollowUps, listFollowUps, setFollowUpStatus } from "../api/followups-api";
 import type { FollowUp } from "../types/followups.types";
 import { FollowUpsBoard } from "./followups-board";
 
@@ -36,6 +36,7 @@ vi.mock("@/features/sms/api/sms-api", () => ({
 
 vi.mock("../api/followups-api", () => ({
   bookAppointment: vi.fn(),
+  exportFollowUps: vi.fn(),
   listFollowUps: vi.fn(() => Promise.resolve([])),
   setFollowUpStatus: vi.fn(),
   suggestReplies: vi.fn(),
@@ -54,6 +55,7 @@ vi.mock("@/features/leads/components/lead-timeline", () => ({
 }));
 
 const request = vi.mocked(listFollowUps);
+const exportRequest = vi.mocked(exportFollowUps);
 const updateStatus = vi.mocked(setFollowUpStatus);
 
 function followUp(id: number, name: string, overrides: Partial<FollowUp> = {}): FollowUp {
@@ -145,6 +147,36 @@ describe("FollowUpsBoard outcome filter", () => {
     for (const name of ["Other reply", "Positive lead", "Opted out owner", "No reply yet"]) {
       expect(screen.getByText(name)).toBeTruthy();
     }
+  });
+
+  it("exports every category in CSV or XLSX using the active category", async () => {
+    request.mockResolvedValueOnce([
+      followUp(1, "Other reply"),
+      followUp(2, "Positive lead", { lead_status: "interested" }),
+      followUp(3, "Opted out owner", { lead_status: "dnc", dnc_alert: true, reason: "opted_out" }),
+      followUp(4, "No reply yet", { reply_count: 0, first_reply_at: null, last_reply_at: null }),
+    ]);
+    exportRequest.mockResolvedValue({ blob: new Blob(["export"]), filename: "followups.csv" });
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:followups") });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+    const clickDownload = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    render(<FollowUpsBoard />);
+
+    await screen.findByText("Other reply");
+    for (const [label, category, format] of [
+      ["Replied", "replied", "csv"],
+      ["Leads", "leads", "xlsx"],
+      ["Opt-out", "opt_out", "csv"],
+      ["All", "all", "xlsx"],
+    ] as const) {
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      fireEvent.click(screen.getByRole("button", { name: format.toUpperCase() }));
+      await waitFor(() => expect(exportRequest).toHaveBeenLastCalledWith(
+        { category, search: undefined, campaignIds: [] }, format, "agent-token",
+      ));
+    }
+    expect(clickDownload).toHaveBeenCalledTimes(4);
+    clickDownload.mockRestore();
   });
 
   it("synchronizes a manual lead status across the chat and sidebar", async () => {

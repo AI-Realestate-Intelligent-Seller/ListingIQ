@@ -1,4 +1,4 @@
-import { getJson, postFile, postForm, postJson } from "@/lib/api/http-client";
+import { getBlob, getJson, postFile, postForm, postJson } from "@/lib/api/http-client";
 import { loadQueryWithProgress, type QueryProgress } from "@/lib/api/query-progress";
 
 import type {
@@ -58,6 +58,16 @@ export function fetchLeadPool(
     });
   }
   return getJson<LeadPoolResponse>(`${LEADS}${suffix ? `?${suffix}` : ""}`, accessToken, signal);
+}
+
+export function exportLeadPool(
+  query: LeadQuery,
+  format: "csv" | "xlsx",
+  accessToken: string,
+): Promise<{ blob: Blob; filename: string | null }> {
+  const params = leadPoolQuery(query);
+  const suffix = params ? `${params}&format=${format}` : `format=${format}`;
+  return getBlob(`${LEADS}/export?${suffix}`, accessToken);
 }
 
 /** One lead in full, for the details drawer. */

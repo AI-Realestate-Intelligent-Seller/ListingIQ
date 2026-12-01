@@ -64,6 +64,15 @@
 }
 .leads-view-tab.active .leads-view-tab-count { background: #dcebe5; }
 
+.leads-unreachable-export { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; padding: 12px 14px; border: 1px solid #d4e2dc; border-radius: 10px; background: #f4f9f7; }
+.leads-unreachable-export > div:first-child { display: grid; gap: 3px; }
+.leads-unreachable-export strong { color: var(--ink); font-size: 12.5px; }
+.leads-unreachable-export span { color: var(--muted); font-size: 10.5px; }
+.leads-unreachable-export > div:last-child { display: flex; gap: 8px; }
+.leads-unreachable-export button { min-height: 34px; padding: 7px 11px; border: 1px solid var(--blue); border-radius: 7px; background: var(--white); color: var(--blue); font: inherit; font-size: 10.5px; font-weight: 750; cursor: pointer; }
+.leads-unreachable-export button:hover:not(:disabled) { background: #eaf4f0; }
+.leads-unreachable-export button:disabled { cursor: not-allowed; opacity: .55; }
+
 .leads-toolbar {
   margin: 22px 0 16px;
   display: grid;
@@ -713,6 +722,8 @@
   .retrieval-progress-meta small { text-align: left; }
   .leads-import-dropzone { align-items: stretch; flex-direction: column; gap: 9px; }
   .leads-import-dropzone .button { width: 100%; margin-left: 0; }
+  .leads-unreachable-export { align-items: stretch; flex-direction: column; }
+  .leads-unreachable-export > div:last-child { display: grid; grid-template-columns: 1fr 1fr; }
   .leads-toolbar {
     margin: 16px 0 12px;
     grid-template-columns: 1fr;

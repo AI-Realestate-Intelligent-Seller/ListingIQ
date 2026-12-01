@@ -1,4 +1,4 @@
-import { getJson, patchJson, postJson } from "@/lib/api/http-client";
+import { getBlob, getJson, patchJson, postJson } from "@/lib/api/http-client";
 import { loadQueryWithProgress, type QueryProgress } from "@/lib/api/query-progress";
 import type { LeadStatus } from "@/features/sms/types/sms.types";
 
@@ -7,11 +7,23 @@ import type {
   AppointmentResult,
   GeocodedAppointmentAddress,
   FollowUp,
+  FollowUpCategory,
   FollowUpState,
   ReplySuggestions,
 } from "../types/followups.types";
 
 const FOLLOWUPS = "/followups";
+
+export function exportFollowUps(
+  filters: { category: FollowUpCategory; search?: string; campaignIds?: number[] },
+  format: "csv" | "xlsx",
+  accessToken: string,
+): Promise<{ blob: Blob; filename: string | null }> {
+  const query = new URLSearchParams({ category: filters.category, format });
+  if (filters.search) query.set("search", filters.search);
+  for (const campaignId of filters.campaignIds ?? []) query.append("campaign_id", String(campaignId));
+  return getBlob(`${FOLLOWUPS}/export?${query}`, accessToken);
+}
 
 /**
  * Reading a thread and moving it between Bobbie and the assignee are the SMS

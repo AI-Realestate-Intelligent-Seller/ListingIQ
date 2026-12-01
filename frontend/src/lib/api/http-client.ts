@@ -81,6 +81,27 @@ export async function getJson<TResponse>(
   return requestJson<TResponse>(path, { method: "GET", accessToken, signal });
 }
 
+export async function getBlob(
+  path: string,
+  accessToken?: string,
+): Promise<{ blob: Blob; filename: string | null }> {
+  let response: Response;
+  try {
+    response = await fetchWithCurrentSession(buildApiUrl(path), { method: "GET" }, accessToken);
+  } catch (error) {
+    if (error instanceof ApiRequestError) throw error;
+    throw new ApiRequestError(
+      "Unable to reach the server. Make sure the API is running and try again.",
+    );
+  }
+  if (!response.ok) {
+    throw new ApiRequestError(getApiErrorMessage(await readResponseBody(response)), response.status);
+  }
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] ?? null;
+  return { blob: await response.blob(), filename };
+}
+
 export async function patchJson<TResponse, TRequest>(
   path: string,
   payload: TRequest,

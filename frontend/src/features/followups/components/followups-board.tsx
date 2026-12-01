@@ -26,13 +26,15 @@ import { dashboardPath } from "@/features/dashboard/components/dashboard-routes"
 import { RetrievalProgress } from "@/components/loading/retrieval-progress";
 import type { QueryProgress } from "@/lib/api/query-progress";
 
-import { bookAppointment, listFollowUps, setFollowUpStatus, suggestReplies } from "../api/followups-api";
+import { bookAppointment, exportFollowUps, listFollowUps, setFollowUpStatus, suggestReplies } from "../api/followups-api";
 import type {
   AppointmentPayload,
   FollowUp,
+  FollowUpCategory,
   FollowUpState,
   ReplySuggestions,
 } from "../types/followups.types";
+export type { FollowUpCategory } from "../types/followups.types";
 import { AppointmentDialog } from "./appointment-dialog";
 import { LoftyExportDialog } from "./lofty-export-dialog";
 import {
@@ -90,7 +92,6 @@ type FollowUpsBoardProps = {
   onConversationChange?: (conversationId: number | null) => void;
 };
 
-export type FollowUpCategory = "replied" | "leads" | "opt_out" | "all";
 const EMPTY_CAMPAIGN_IDS: number[] = [];
 
 function isOptedOut(item: FollowUp): boolean {
@@ -128,6 +129,7 @@ export function FollowUpsBoard({
   const [category, setCategory] = useState<FollowUpCategory>(initialCategory);
   const [search, setSearch] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+  const [exportingFormat, setExportingFormat] = useState<"csv" | "xlsx" | null>(null);
   const [loadProgress, setLoadProgress] = useState<QueryProgress<FollowUp[]> | null>(null);
   const [isWorking, setIsWorking] = useState(false);
   const [isSending, setIsSending] = useState(false);
@@ -348,6 +350,7 @@ export function FollowUpsBoard({
       .filter(Boolean)
       .some((value) => String(value).toLowerCase().includes(needle));
   });
+  const categoryLabel = category === "leads" ? "Leads" : category === "replied" ? "Replied" : category === "opt_out" ? "Opt-out" : "All";
   const {
   markConversationAsRead,
 } = useNotifications();
@@ -547,6 +550,31 @@ useEffect(() => {
     await refreshMessages(active.id);
   }
 
+  async function handleExport(format: "csv" | "xlsx"): Promise<void> {
+    setExportingFormat(format);
+    try {
+      const exportCampaignIds = campaignIds.length
+        ? campaignIds
+        : selectedCampaignId ? [Number(selectedCampaignId)] : [];
+      const file = await exportFollowUps({
+        category,
+        search: search.trim() || undefined,
+        campaignIds: exportCampaignIds,
+      }, format, token);
+      const url = URL.createObjectURL(file.blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = file.filename ?? `followups-${category}.${format}`;
+      link.click();
+      URL.revokeObjectURL(url);
+      setNotice(`Exported ${visible.length.toLocaleString()} ${categoryLabel} ${visible.length === 1 ? "conversation" : "conversations"} as ${format.toUpperCase()}.`);
+    } catch (error) {
+      handleApiError(error, `Could not export the ${format.toUpperCase()} file.`);
+    } finally {
+      setExportingFormat(null);
+    }
+  }
+
   return (
     <section className={`followups-board${isPropertiesOpen ? " properties-open" : ""}`}>
       <header className="followups-header">
@@ -579,6 +607,14 @@ useEffect(() => {
                 </button>
               );
             })}
+          </div>
+
+          <div className="followups-export" aria-label={`Export ${categoryLabel} conversations`}>
+            <span>{visible.length.toLocaleString()} {categoryLabel}</span>
+            <div>
+              <button type="button" onClick={() => void handleExport("csv")} disabled={isLoading || visible.length === 0 || exportingFormat !== null}>{exportingFormat === "csv" ? "Exporting…" : "CSV"}</button>
+              <button type="button" onClick={() => void handleExport("xlsx")} disabled={isLoading || visible.length === 0 || exportingFormat !== null}>{exportingFormat === "xlsx" ? "Exporting…" : "XLSX"}</button>
+            </div>
           </div>
 
           <label className="sms-search followups-search">

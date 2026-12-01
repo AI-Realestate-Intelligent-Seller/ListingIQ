@@ -17,6 +17,7 @@ import { NotificationBell } from "@/features/dashboard/components/notification-b
 
 import {
   deleteLeads,
+  exportLeadPool,
   fetchLeadPool,
   importLeads,
   messageLead,
@@ -30,6 +31,7 @@ import type {
   LeadDetail,
   LeadMessageResult,
   LeadPoolResponse,
+  LeadQuery,
   LeadStage,
   MapBounds,
   MapPoint,
@@ -270,6 +272,7 @@ export function LeadPool({ onDraftCampaign, onOpenConversation }: LeadPoolProps)
   const [loadProgress, setLoadProgress] = useState<QueryProgress<LeadPoolResponse> | null>(null);
   const [hasLoadedPool, setHasLoadedPool] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<"csv" | "xlsx" | null>(null);
   /** The chosen file waiting on the import options, and its dry-run counts. */
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
@@ -313,6 +316,31 @@ export function LeadPool({ onDraftCampaign, onOpenConversation }: LeadPoolProps)
     setLocationOptions((current) => ({ ...current, ...patch }));
   }
 
+  const leadQuery = useMemo<LeadQuery>(() => {
+    const stateCode = locationFilter.state ? locationFilter.state.split(",")[1]?.trim() : "";
+    return {
+      search,
+      addresses: locationFilter.addressQuery ? [locationFilter.addressQuery] : [],
+      signals: activeSignals,
+      stage,
+      states: stateCode ? [stateCode] : [],
+      // For a geocoded place/alias, use the canonical city keys or ZIPs from
+      // the resolver rather than sending free-typed location text.
+      cities: locationFilter.cityKeys.length > 0
+        ? locationFilter.cityKeys
+        : locationFilter.matches.length === 0 && locationFilter.city
+          ? [locationFilter.city]
+          : [],
+      zips: locationFilter.zips.length > 0
+        ? locationFilter.zips
+        : locationFilter.cityKeys.length > 0 || locationFilter.addressQuery
+          ? []
+          : [...new Set(locationFilter.matches.map((item) => item.zip).filter(Boolean))],
+      bounds: mapBounds ?? undefined,
+      polygon: mapPolygon ?? undefined,
+    };
+  }, [search, activeSignals, stage, locationFilter.state, locationFilter.addressQuery, locationFilter.cityKeys, locationFilter.matches, locationFilter.city, locationFilter.zips, mapBounds, mapPolygon]);
+
   // ────────────────────────────────────────────────────────────────────────
 
 
@@ -338,29 +366,8 @@ export function LeadPool({ onDraftCampaign, onOpenConversation }: LeadPoolProps)
       }
       setIsLoading(true);
       try {
-        const stateCode = locationFilter.state ? locationFilter.state.split(",")[1]?.trim() : "";
         const nextPool = await fetchLeadPool(
-          {
-            search,
-            addresses: locationFilter.addressQuery ? [locationFilter.addressQuery] : [],
-            signals: activeSignals,
-            stage,
-            states: stateCode ? [stateCode] : [],
-            // For a geocoded place/alias, filter by the canonical ZIP(s) returned by
-            // the resolver. Do not send raw text such as "Brington" as a database city.
-            cities: locationFilter.cityKeys.length > 0
-              ? locationFilter.cityKeys
-              : locationFilter.matches.length === 0 && locationFilter.city
-                ? [locationFilter.city]
-                : [],
-            zips: locationFilter.zips.length > 0
-              ? locationFilter.zips
-              : locationFilter.cityKeys.length > 0 || locationFilter.addressQuery
-                ? []
-                : [...new Set(locationFilter.matches.map((item) => item.zip).filter(Boolean))],
-            bounds: mapBounds ?? undefined,
-            polygon: mapPolygon ?? undefined,
-          },
+          leadQuery,
           token,
           signal,
           setLoadProgress,
@@ -378,7 +385,7 @@ export function LeadPool({ onDraftCampaign, onOpenConversation }: LeadPoolProps)
         }
       }
     },
-    [token, search, activeSignals, stage, locationFilter.state, locationFilter.city, locationFilter.cityKeys, locationFilter.addressQuery, locationFilter.zips, locationFilter.matches, mapBounds, mapPolygon, handleApiError],
+    [token, leadQuery, handleApiError],
   );
 
   // Filters live on the server, so briefly coalesce changes before refetching.
@@ -521,6 +528,25 @@ export function LeadPool({ onDraftCampaign, onOpenConversation }: LeadPoolProps)
     setActiveSignals((current) =>
       current.includes(key) ? current.filter((item) => item !== key) : [...current, key],
     );
+  }
+
+  async function handleExport(format: "csv" | "xlsx"): Promise<void> {
+    if (!isUnreachableView(stage)) return;
+    setExportingFormat(format);
+    try {
+      const file = await exportLeadPool(leadQuery, format, token);
+      const url = URL.createObjectURL(file.blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = file.filename ?? `${stage === "not_mobile" ? "no-mobile-line" : "no-address"}-leads.${format}`;
+      link.click();
+      URL.revokeObjectURL(url);
+      setNotice(`Exported ${leadsToShow.length.toLocaleString()} ${leadsToShow.length === 1 ? "lead" : "leads"} as ${format.toUpperCase()}.`);
+    } catch (error) {
+      handleApiError(error, `Could not export the ${format.toUpperCase()} file.`);
+    } finally {
+      setExportingFormat(null);
+    }
   }
 
   /** Choosing or dropping a file only opens the options; nothing is written until confirmed. */
@@ -1194,6 +1220,17 @@ useEffect(() => {
         stageLabels={stageLabels}
         unreachableCounts={pool.unreachable?.stages ?? {}}
       />
+
+      {isUnreachableView(stage) ? <section className="leads-unreachable-export" aria-label="Export unreachable leads">
+        <div>
+          <strong>Export {stage === "not_mobile" ? "No Mobile Line" : "No Address"} leads</strong>
+          <span>Download all {leadsToShow.length.toLocaleString()} leads matching the active filters.</span>
+        </div>
+        <div>
+          <button type="button" onClick={() => void handleExport("csv")} disabled={isLoading || leadsToShow.length === 0 || exportingFormat !== null}>{exportingFormat === "csv" ? "Exporting…" : "Export CSV"}</button>
+          <button type="button" onClick={() => void handleExport("xlsx")} disabled={isLoading || leadsToShow.length === 0 || exportingFormat !== null}>{exportingFormat === "xlsx" ? "Exporting…" : "Export XLSX"}</button>
+        </div>
+      </section> : null}
 
       <div className="leads-toolbar">
         {/* The toolbar is a fixed five-column grid, so the slot is kept even

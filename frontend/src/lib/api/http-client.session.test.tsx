@@ -4,7 +4,7 @@ import type { AuthResponse } from "@/features/auth/types/auth.types";
 import { clearAuthSession, readAuthSession, saveAuthSession } from "@/features/auth/lib/auth-storage";
 import { IDLE_TIMEOUT_MS } from "@/features/auth/lib/session-lifetime";
 
-import { getJson } from "./http-client";
+import { getBlob, getJson } from "./http-client";
 
 function token(expiresAt: number): string {
   const payload = btoa(JSON.stringify({ exp: Math.floor(expiresAt / 1000) }));
@@ -41,6 +41,18 @@ afterEach(() => {
 });
 
 describe("authenticated request session lifetime", () => {
+  it("returns binary downloads with the server-provided filename", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("spreadsheet", {
+      status: 200,
+      headers: { "Content-Disposition": 'attachment; filename="no-address-leads.xlsx"' },
+    }));
+
+    const file = await getBlob("/leads/export");
+
+    expect(file.filename).toBe("no-address-leads.xlsx");
+    expect(await file.blob.text()).toBe("spreadsheet");
+  });
+
   it("uses the refreshed token in storage even when a screen passes its original token", async () => {
     const original = token(Date.now() - 60_000);
     const refreshed = auth(token(Date.now() + 60 * 60 * 1000), "next-refresh-token");

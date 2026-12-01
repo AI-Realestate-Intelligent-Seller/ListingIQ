@@ -11,7 +11,7 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -22,6 +22,7 @@ from ..logger import get_logger
 from ..dashboard_metrics import communication_totals
 from ..leads import service as leads_service
 from ..models import Booking, Campaign, Conversation, Invitation, Lead, Message, User
+from ..reports import exporter as report_exporter
 from ..schemas import (
     INVITABLE_ROLES,
     InvitationAcceptRequest,
@@ -67,6 +68,25 @@ def brokerage_overview(
         {'user': current_user.id, 'brokerage': current_user.brokerage_id},
         lambda: _build_brokerage_overview(session, current_user),
     )
+
+
+@router.get('/overview/report')
+def brokerage_overview_report(
+    format: str = Query('xlsx', pattern='^(csv|xlsx)$'),
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Download the same brokerage metrics shown on the HOB Overview."""
+    if current_user.role != 'hob':
+        raise HTTPException(status_code=403, detail='Only a Head of Brokerage can view brokerage analytics.')
+    metrics = _build_brokerage_overview(session, current_user)
+    content = (report_exporter.overview_csv('hob', metrics) if format == 'csv'
+               else report_exporter.overview_xlsx('hob', metrics))
+    media_type = ('text/csv; charset=utf-8' if format == 'csv'
+                  else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    return Response(content=content, media_type=media_type, headers={
+        'Content-Disposition': f'attachment; filename="overview-report.{format}"',
+    })
 
 
 def _build_brokerage_overview(session: Session, current_user: User) -> dict:

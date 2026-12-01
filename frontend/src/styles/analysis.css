@@ -77,6 +77,9 @@
 .analysis-template-detail h2 { margin: 0; font-size: 21px; }
 .analysis-template-detail > header p { margin: 0; color: var(--muted); font-size: 10.5px; }
 .analysis-template-detail > header > .analysis-detail-actions { display: flex; align-items: center; gap: 10px; }
+.analysis-experiment-goal { display: grid; gap: 5px; margin: 0 0 15px; padding: 12px 13px; border: 1px solid #dce7e2; border-radius: 10px; background: #f7faf8; }
+.analysis-experiment-goal > span { color: var(--blue); font-size: 8.5px; font-weight: 800; letter-spacing: .13em; }
+.analysis-experiment-goal > p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; color: #46504b; font-size: 11.5px; line-height: 1.55; }
 .analysis-experiment-menu { position: relative; }
 .analysis-experiment-menu-trigger { display: grid; width: 34px; min-height: 32px; place-items: center; padding: 0 7px !important; border: 1px solid var(--line) !important; border-radius: 7px; background: var(--white) !important; color: var(--ink); font-size: 12px; font-weight: 800; letter-spacing: 1px; cursor: pointer; }
 .analysis-experiment-menu-options { position: absolute; top: calc(100% + 5px); right: 0; z-index: 40; display: grid; width: 190px; padding: 4px; border: 1px solid var(--line); border-radius: 9px; background: var(--white); box-shadow: 0 12px 30px rgba(29,35,31,.16); }
@@ -135,7 +138,7 @@
 .analysis-message-story pre, .analysis-comparison-card pre { margin: 8px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; color: #26332e; font-family: inherit; font-size: 11.5px; line-height: 1.55; }
 .analysis-message-story > div > small { display: block; margin-top: 12px; color: var(--blue); font-size: 8.5px; font-weight: 750; letter-spacing: .09em; text-transform: uppercase; }
 
-.analysis-metric-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1px; margin-top: 14px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--line); }
+.analysis-metric-strip { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 1px; margin-top: 14px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--line); }
 .analysis-metric-strip > div { display: grid; gap: 4px; padding: 12px; background: var(--white); }
 .analysis-metric-strip span { color: var(--muted); font-size: 9px; text-transform: uppercase; letter-spacing: .04em; }
 .analysis-metric-strip strong { font-size: 17px; font-variant-numeric: tabular-nums; }

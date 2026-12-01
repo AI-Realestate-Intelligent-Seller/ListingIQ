@@ -64,6 +64,12 @@
 .followups-scope button.active {
   background: var(--white); color: #0f5548; box-shadow: 0 1px 4px rgba(20, 40, 35, .1);
 }
+.followups-export { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 9px; border: 1px solid #d4e2dc; border-radius: 9px; background: #f4f9f7; }
+.followups-export > span { color: var(--muted); font-size: 10px; font-weight: 700; }
+.followups-export > div { display: flex; gap: 5px; }
+.followups-export button { min-height: 28px; padding: 5px 8px; border: 1px solid var(--blue); border-radius: 6px; background: var(--white); color: var(--blue); font: inherit; font-size: 9.5px; font-weight: 800; cursor: pointer; }
+.followups-export button:hover:not(:disabled) { background: #eaf4f0; }
+.followups-export button:disabled { cursor: not-allowed; opacity: .5; }
 
 .followup-card {
   display: grid; gap: 5px; width: 100%; padding: 13px 14px; text-align: left;

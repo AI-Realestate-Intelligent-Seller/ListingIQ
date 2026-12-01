@@ -4,7 +4,11 @@ A lead that cannot be texted as it stands is listed beside the pool rather than
 inside it, and no campaign, experiment or individual message will take one.
 """
 
+import csv
+import io
+
 import pytest
+from openpyxl import load_workbook
 
 from app.leads import campaign as campaign_service
 from app.models import Lead
@@ -65,6 +69,35 @@ def test_the_pool_holds_only_workable_leads_and_the_filters_hold_the_rest(
         rows = view.json()['leads']
         assert [lead['id'] for lead in rows] == [expected.id], stage
         assert rows[0]['stage'] == stage
+
+
+@pytest.mark.parametrize('stage,expected_name', [
+    ('not_mobile', 'Landline Lopez'),
+    ('no_address', 'Nowhere Nguyen'),
+])
+@pytest.mark.parametrize('format', ['csv', 'xlsx'])
+def test_unreachable_leads_export_to_csv_and_xlsx(
+    client, auth_header, leads, stage, expected_name, format,
+):
+    response = client.get(
+        f'{LEADS_URL}/export',
+        headers=auth_header(BROKER_EMAIL),
+        params={'stage': stage, 'format': format},
+    )
+
+    assert response.status_code == 200, response.text
+    assert f'.{format}"' in response.headers['content-disposition']
+    if format == 'csv':
+        exported = list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'))))
+    else:
+        workbook = load_workbook(io.BytesIO(response.content), read_only=True)
+        exported = list(workbook.active.iter_rows(values_only=True))
+    expected_header = ('Lead ID', 'Owner Name', 'Phone', 'Phone 2') \
+        if format == 'xlsx' else ['Lead ID', 'Owner Name', 'Phone', 'Phone 2']
+    assert exported[0][:4] == expected_header
+    assert [row[1] for row in exported[1:]] == [expected_name]
+    if stage == 'not_mobile':
+        assert exported[1][5] == 'fixed line'
 
 
 def test_filling_in_the_address_returns_the_lead_to_the_pool(

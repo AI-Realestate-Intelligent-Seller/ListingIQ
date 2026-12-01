@@ -20,6 +20,7 @@
 .campaigns-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .campaigns-header .view-title { margin: 6px 0 0; }
 .campaigns-header p { margin: 6px 0 0; color: var(--muted); font-size: 13px; max-width: 62ch; }
+.campaigns-header-actions { display: flex; align-items: center; gap: 10px; }
 
 .campaigns-back {
   display: inline-block; margin-bottom: 8px; padding: 0;

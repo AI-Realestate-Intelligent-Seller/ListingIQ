@@ -1,4 +1,4 @@
-import { getJson, postJson } from "@/lib/api/http-client";
+import { getBlob, getJson, postJson } from "@/lib/api/http-client";
 
 import type {
   AuthResponse,
@@ -85,6 +85,10 @@ export function getBrokerageOverview(
   signal?: AbortSignal,
 ): Promise<BrokerageOverview> {
   return getJson<BrokerageOverview>(TEAM_ENDPOINTS.overview, accessToken, signal);
+}
+
+export function exportBrokerageOverviewReport(format: "csv" | "xlsx", accessToken: string) {
+  return getBlob(`${TEAM_ENDPOINTS.overview}/report?format=${format}`, accessToken);
 }
 
 export function getInvitation(token: string): Promise<InvitationValidation> {

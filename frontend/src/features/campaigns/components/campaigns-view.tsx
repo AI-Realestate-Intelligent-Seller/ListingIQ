@@ -10,8 +10,9 @@ import type { QueryProgress } from "@/lib/api/query-progress";
 import { readAuthSession } from "@/features/auth/lib/auth-storage";
 import { endSession } from "@/features/auth/lib/session-guard";
 import { ApiRequestError } from "@/lib/api/http-client";
+import { downloadBlobFile } from "@/lib/download-file";
 
-import { deleteCampaign, fetchCampaign, listCampaignsWithProgress } from "../api/campaigns-api";
+import { deleteCampaign, exportCampaignsReport, fetchCampaign, listCampaignsWithProgress } from "../api/campaigns-api";
 import type { Campaign, CampaignDetail } from "../types/campaigns.types";
 import { CampaignComposer } from "./campaign-composer";
 import { NotificationBell } from "@/features/dashboard/components/notification-bell";
@@ -68,6 +69,7 @@ export function CampaignsView({
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
   const [sentPage, setSentPage] = useState(1);
   const [draftPage, setDraftPage] = useState(1);
+  const [reportFormat, setReportFormat] = useState<"csv" | "xlsx" | null>(null);
 
   const router = useRouter();
   const session = useMemo(() => readAuthSession(), []);
@@ -104,6 +106,8 @@ export function CampaignsView({
 
   useEffect(() => {
     const controller = new AbortController();
+    // Mounting this workspace starts the remote campaign query.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void refresh(controller.signal);
     return () => controller.abort();
   }, [refresh]);
@@ -129,6 +133,20 @@ export function CampaignsView({
     fetchCampaign(campaignId, token)
       .then(setOpen)
       .catch((error: unknown) => handleApiError(error, "Could not open that campaign."));
+  }
+
+  async function downloadReport(format: "csv" | "xlsx"): Promise<void> {
+    if (reportFormat) return;
+    setReportFormat(format);
+    try {
+      const file = await exportCampaignsReport(format, token);
+      downloadBlobFile(file, `campaigns-report.${format}`);
+      setErrorMessage("");
+    } catch (error) {
+      handleApiError(error, "Could not download the campaigns report.");
+    } finally {
+      setReportFormat(null);
+    }
   }
 
   function confirmDiscard(campaign: CampaignDetail): void {
@@ -202,7 +220,14 @@ export function CampaignsView({
               : "Overview of Campaigns."}
           </p>
         </div>
-        <NotificationBell />
+        <div className="campaigns-header-actions">
+          <div className="report-actions" aria-label="Campaigns report">
+            <span>Report</span>
+            <button type="button" onClick={() => void downloadReport("csv")} disabled={isLoading || campaigns.length === 0 || reportFormat !== null}>{reportFormat === "csv" ? "Preparing…" : "CSV"}</button>
+            <button type="button" onClick={() => void downloadReport("xlsx")} disabled={isLoading || campaigns.length === 0 || reportFormat !== null}>{reportFormat === "xlsx" ? "Preparing…" : "XLSX"}</button>
+          </div>
+          <NotificationBell />
+        </div>
       </header>
 
       {notice ? <p className="campaigns-notice" role="status">{notice}</p> : null}

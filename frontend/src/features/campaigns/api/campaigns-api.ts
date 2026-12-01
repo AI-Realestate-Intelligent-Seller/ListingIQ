@@ -1,4 +1,4 @@
-import { ApiRequestError, deleteJson, getJson, patchJson, postJson } from "@/lib/api/http-client";
+import { ApiRequestError, deleteJson, getBlob, getJson, patchJson, postJson } from "@/lib/api/http-client";
 import { loadQueryWithProgress, type QueryProgress } from "@/lib/api/query-progress";
 
 import type {
@@ -35,6 +35,21 @@ export function fetchCampaignAudienceAnalysis(
   signal?: AbortSignal,
 ): Promise<CampaignAudienceDistribution[]> {
   return getJson<CampaignAudienceDistribution[]>(`${CAMPAIGNS}/analysis/audiences`, accessToken, signal);
+}
+
+export function exportCampaignAnalysisReport(
+  filters: { dateFrom: string; dateTo: string; outcome: string },
+  format: "csv" | "xlsx",
+  accessToken: string,
+) {
+  const params = new URLSearchParams({ format, outcome: filters.outcome });
+  if (filters.dateFrom) params.set("date_from", filters.dateFrom);
+  if (filters.dateTo) params.set("date_to", filters.dateTo);
+  return getBlob(`${CAMPAIGNS}/analysis/report?${params}`, accessToken);
+}
+
+export function exportCampaignsReport(format: "csv" | "xlsx", accessToken: string) {
+  return getBlob(`${CAMPAIGNS}/report?format=${format}`, accessToken);
 }
 
 export function listCampaignsWithProgress(
