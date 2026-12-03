@@ -1209,6 +1209,13 @@
 .experiment-screen-body {
   min-height: 110px;
 }
+.experiment-screen-body.scrollable {
+  max-height: 380px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 8px;
+  scrollbar-gutter: stable;
+}
 .experiment-screen-body > article {
   padding: 15px 0;
   border-top: 1px solid #ece8df;

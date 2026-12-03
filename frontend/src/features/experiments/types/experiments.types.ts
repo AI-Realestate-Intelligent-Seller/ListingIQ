@@ -29,6 +29,29 @@ export type ExperimentVariant = Omit<ExperimentVariantInput, "lead_ids"> & {
   color_index: number;
   followup_editable?: boolean;
   followup_scheduled_at?: string | null;
+  followup_analytics?: FollowupAnalytics;
+};
+
+export type FollowupAnalytics = {
+  sent: number;
+  replied: number;
+  positive: number;
+  pending: number;
+  reply_rate: number | null;
+  positive_reply_rate?: number | null;
+  area_outcomes?: {
+    key: string;
+    label: string;
+    outreached: number;
+    replied: number;
+    positive_replies: number;
+  }[];
+  send_history?: {
+    event_type: string;
+    sent_at: string | null;
+    last_sent_at: string | null;
+    count: number;
+  }[];
 };
 
 export type ExperimentNotContacted = {
@@ -65,6 +88,7 @@ export type Experiment = Omit<ExperimentCreateInput, "variants" | "launch_now" |
   outreached_leads?: number;
   /** Populated by the experiment detail endpoint. */
   not_contacted?: ExperimentNotContacted[];
+  followup_analytics?: FollowupAnalytics;
   /** True once every variant campaign has finished sending its queued outreach. */
   outreach_complete: boolean;
   expected_max_cost: number;

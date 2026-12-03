@@ -216,4 +216,30 @@ describe("ExperimentWorkspace", () => {
     expect(screen.queryByText("Hi {{first_name}}, would you consider selling?")).toBeNull();
     expect(screen.queryByText("FOLLOW-UP SCHEDULE")).toBeNull();
   });
+
+  it("enables the overview scroller only after the active tab has more than three cards", async () => {
+    const launched = Array.from({ length: 4 }, (_, index) => ({
+      id: index + 1, name: `Launched experiment ${index + 1}`, goal_notes: "",
+      test_dimension: "tone", test_dimension_other: "", winner_metric: "reply_rate",
+      allocation_mode: "balanced", timezone: "UTC", scheduled_at: `2026-11-${10 + index}T12:00:00Z`,
+      status: "scheduled", variants: [], campaign_ids: [], total_leads: 0,
+      outreach_conversations: 0, outreach_complete: false, expected_max_cost: 0,
+      error: "", launched_at: null, cancelled_at: null, created_at: "2026-11-01T12:00:00Z",
+    }));
+    const drafts = Array.from({ length: 4 }, (_, index) => ({
+      id: `draft-${index + 1}`, name: `Draft experiment ${index + 1}`,
+      updatedAt: `2026-11-${10 + index}T12:00:00Z`, step: 2,
+      variants: [], dimension: ["tone"], dimensionOther: "",
+    }));
+    api.list.mockResolvedValue(launched);
+    localStorage.setItem("listingiq:experiment-drafts:current", JSON.stringify(drafts));
+
+    render(<ExperimentWorkspace token="token" open={false} onClose={vi.fn()} onUnauthorized={vi.fn()} />);
+
+    await screen.findByText("Launched experiment 4");
+    expect(screen.getByLabelText("Launched experiments").classList.contains("scrollable")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Drafted 4" }));
+    await screen.findByText("Draft experiment 4");
+    expect(screen.getByLabelText("Drafted experiments").classList.contains("scrollable")).toBe(true);
+  });
 });

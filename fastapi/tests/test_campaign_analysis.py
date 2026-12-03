@@ -478,12 +478,49 @@ def test_launched_experiment_followup_can_be_scheduled_until_first_send(
     assert session.get(Conversation, replied.id).next_followup_at is None
     assert session.get(Conversation, unreached.id).next_followup_at is None
 
-    session.add(Message(
-        conversation_id=silent.id, campaign_id=campaign.id,
-        direction='outbound', event_type='ai.followup.1', status='sent',
-        created_at=initial_at + timedelta(hours=48),
-    ))
+    session.add_all([
+        Message(
+            conversation_id=silent.id, campaign_id=campaign.id,
+            direction='outbound', event_type='ai.followup.1', status='sent',
+            created_at=initial_at + timedelta(hours=48),
+        ),
+        Message(
+            conversation_id=silent.id, direction='inbound',
+            event_type='message.received', status='received', text='Yes, tell me more',
+            created_at=initial_at + timedelta(hours=49),
+        ),
+    ])
+    silent.lead_status = 'interested'
+    silent.next_followup_at = None
+    silent.followup_attempt_count = 1
     session.commit()
+    analytics = client.get(
+        f'/api/v1/experiments/{experiment.id}', headers=auth_header(owner.email),
+    )
+    assert analytics.status_code == 200, analytics.text
+    assert analytics.json()['followup_analytics'] == {
+        'sent': 1, 'replied': 1, 'positive': 1, 'pending': 0, 'reply_rate': 1.0,
+        'positive_reply_rate': 1.0,
+        'area_outcomes': [{
+            'key': 'chicago', 'label': 'Chicago', 'outreached': 1,
+            'replied': 1, 'positive_replies': 1,
+        }],
+        'send_history': [],
+    }
+    assert analytics.json()['variants'][0]['followup_analytics'] == {
+        'sent': 1, 'replied': 1, 'positive': 1, 'pending': 0, 'reply_rate': 1.0,
+        'positive_reply_rate': 1.0,
+        'area_outcomes': [{
+            'key': 'chicago', 'label': 'Chicago', 'outreached': 1,
+            'replied': 1, 'positive_replies': 1,
+        }],
+        'send_history': [{
+            'event_type': 'ai.followup.1',
+            'sent_at': '2026-11-25T12:00:00',
+            'last_sent_at': '2026-11-25T12:00:00',
+            'count': 1,
+        }],
+    }
     locked = client.patch(path, headers=auth_header(owner.email), json={
         'followup_enabled': True,
         'followup_template': 'Changed too late',
@@ -624,8 +661,8 @@ def test_analysis_and_experiment_reads_use_versioned_redis_cache(
     assert detail.status_code == 200, detail.text
     assert [item[0] for item in calls] == [
         'campaign-audience-analysis-v1',
-        'experiments-list-v3',
-        'experiment-detail-v4',
+        'experiments-list-v6',
+        'experiment-detail-v7',
     ]
     assert all('experiments' in item[1] for item in calls)
     assert all(item[2]['user'] == owner.id for item in calls)

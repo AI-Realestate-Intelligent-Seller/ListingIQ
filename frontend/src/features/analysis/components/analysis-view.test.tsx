@@ -15,6 +15,7 @@ const updateExperimentFollowup = vi.fn();
 const previewExperimentFollowup = vi.fn();
 const addExperimentRandomLeads = vi.fn();
 const renameExperiment = vi.fn();
+const scrollIntoView = vi.fn();
 const { router, navigation } = vi.hoisted(() => ({ router: { push: vi.fn(), replace: vi.fn() }, navigation: { pathname: "/dashboard/broker/analysis" } }));
 
 vi.mock("next/navigation", () => ({
@@ -98,6 +99,8 @@ describe("AnalysisView", () => {
     });
     Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:report") });
     Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
+    scrollIntoView.mockClear();
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
   });
 
@@ -144,6 +147,52 @@ describe("AnalysisView", () => {
     const goal = await screen.findByRole("region", { name: "Experiment goal and notes" });
     expect(within(goal).getByText("GOAL / NOTES")).toBeTruthy();
     expect(goal.querySelector("p")?.textContent).toBe(current.goal_notes);
+  });
+
+  it("switches the detail card between initial and follow-up messages, metrics, and graph views", async () => {
+    const rows = [
+      campaign(1, "Hi {{first_name}}", "Follow-up experiment · Variant A"),
+      campaign(2, "Hello {{first_name}}", "Follow-up experiment · Variant B"),
+    ];
+    const current = experiment(7, "Follow-up experiment", rows);
+    current.followup_analytics = { sent: 10, replied: 4, positive: 3, pending: 2, reply_rate: .4, positive_reply_rate: .3, area_outcomes: [{ key: "chicago", label: "Chicago", outreached: 10, replied: 4, positive_replies: 3 }] };
+    current.variants[0] = { ...current.variants[0], followup_enabled: true, followup_template: "Hi {{first_name}}, following up about {{address}}.", followup_analytics: { sent: 6, replied: 3, positive: 2, pending: 1, reply_rate: .5, positive_reply_rate: 1 / 3, send_history: [{ event_type: "ai.followup.1", sent_at: "2026-11-12T14:00:00Z", last_sent_at: "2026-11-12T14:04:00Z", count: 4 }, { event_type: "ai.followup.2", sent_at: "2026-11-14T14:00:00Z", last_sent_at: "2026-11-14T14:00:00Z", count: 2 }] } };
+    current.variants[1] = { ...current.variants[1], followup_enabled: true, followup_template: "Hi {{first_name}}, following up about {{address}}.", followup_analytics: { sent: 4, replied: 1, positive: 1, pending: 1, reply_rate: .25, positive_reply_rate: .25, send_history: [{ event_type: "ai.followup.1", sent_at: "2026-11-12T15:00:00Z", last_sent_at: "2026-11-12T15:00:00Z", count: 4 }] } };
+    listCampaignsWithProgress.mockResolvedValue(rows);
+    listExperiments.mockResolvedValue([current]);
+
+    render(<AnalysisView />);
+
+    const overview = await screen.findByRole("region", { name: "Follow-up analytics overview" });
+    expect(within(overview).getByText("10")).toBeTruthy();
+    expect(screen.queryByText("Follow-up performance")).toBeNull();
+    expect(screen.getByRole("region", { name: "Initial results comparison" })).toBeTruthy();
+    const initialHistory = screen.getByRole("region", { name: "Initial message history" });
+    expect(within(initialHistory).getAllByText("Initial outreach")).toHaveLength(2);
+    expect(within(initialHistory).getAllByText(/Sent Nov 10, 2026/)).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Follow-up" }));
+
+    const detail = screen.getByRole("region", { name: "Follow-up details" });
+    expect(within(detail).getByText("Outreached").closest("div")?.textContent).toContain("10");
+    expect(within(detail).getByText("Not replied").closest("div")?.textContent).toContain("6");
+    expect(within(detail).getByText("Reply rate").closest("div")?.textContent).toContain("40.0%");
+    expect(within(detail).getByText("Positive reply rate").closest("div")?.textContent).toContain("30.0%");
+    const examples = within(detail).getByLabelText("Follow-up messages and examples");
+    expect(detail.firstElementChild).toBe(examples);
+    expect(within(examples).getByText("VARIANT A")).toBeTruthy();
+    expect(within(examples).getByText("VARIANT B")).toBeTruthy();
+    expect(within(examples).getAllByText("Hi {{first_name}}, following up about {{address}}.")).toHaveLength(2);
+    expect(within(examples).getAllByText("Example")).toHaveLength(2);
+    expect(within(examples).getAllByText("Hi Alex, following up about 123 Main Street.")).toHaveLength(2);
+    const followupHistory = within(detail).getByRole("region", { name: "Follow-up message history" });
+    expect(within(followupHistory).getAllByText("Follow-up 1")).toHaveLength(2);
+    expect(within(followupHistory).getByText("Follow-up 2")).toBeTruthy();
+    expect(within(followupHistory).getByText("Started Nov 12, 2026, 2:00 PM · Last sent Nov 12, 2026, 2:04 PM")).toBeTruthy();
+    const results = screen.getByRole("region", { name: "Follow-up results comparison" });
+    expect(within(results).getByLabelText("Variant A, Outreached: 6")).toBeTruthy();
+    fireEvent.click(within(results).getByRole("button", { name: "Area wise" }));
+    expect(within(results).getByLabelText("Chicago, Outreached: 10")).toBeTruthy();
   });
 
   it("opens launched follow-up editing outside the experiment detail card", async () => {
@@ -287,6 +336,7 @@ describe("AnalysisView", () => {
 
     render(<AnalysisView />);
     fireEvent.click(await screen.findByRole("button", { name: /Direct vs conversational/ }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Initial results comparison" })).getByRole("button", { name: "Area wise" }));
 
     await screen.findByText("Chicago");
     expect(screen.getAllByText("Chicago")).toHaveLength(1);
@@ -323,5 +373,6 @@ describe("AnalysisView", () => {
     expect(await screen.findByRole("heading", { name: "Direct vs conversational" })).toBeTruthy();
     expect(screen.getByText("Experiment #1 · 2 campaign runs · 2 message variants")).toBeTruthy();
     expect(screen.getByRole("link", { name: "View all conversations" }).getAttribute("href")).toBe("/dashboard/broker/followups?campaign_ids=1%2C2");
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" }));
   });
 });

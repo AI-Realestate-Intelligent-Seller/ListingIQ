@@ -408,6 +408,7 @@ class ExperimentOut(BaseModel):
     outreach_conversations: int = 0
     outreached_leads: int = 0
     not_contacted: List[dict] = Field(default_factory=list)
+    followup_analytics: dict = Field(default_factory=dict)
     outreach_complete: bool = False
     expected_max_cost: float = 0
     error: str = ''

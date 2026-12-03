@@ -28,7 +28,7 @@ def list_experiments(current_user: User = Depends(get_current_user),
                      session: Session = Depends(get_db)):
     _require_access(current_user)
     return cache.get_or_load(
-        'experiments-list-v3',
+        'experiments-list-v6',
         cache.DASHBOARD_TABLES,
         {'user': current_user.id, 'role': current_user.role},
         lambda: service.list_experiments(session, current_user),
@@ -57,7 +57,7 @@ def get_experiment(experiment_id: int, current_user: User = Depends(get_current_
     _require_access(current_user)
     try:
         return cache.get_or_load(
-            'experiment-detail-v4',
+            'experiment-detail-v7',
             cache.DASHBOARD_TABLES,
             {'user': current_user.id, 'role': current_user.role,
              'experiment': experiment_id},

@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from ..dashboard_metrics import POSITIVE_REPLY_STATUSES
 from ..leads import campaign as campaign_service
 from ..leads import template as message_template
 from ..models import (
@@ -20,6 +21,142 @@ WINNER_METRICS = {'reply_rate', 'positive_response_rate'}
 ALLOCATION_MODES = {'balanced', 'random'}
 MESSAGE_COST = 0.0195
 DEFAULT_FOLLOWUP_DELAY_HOURS = 48.0
+
+
+def _followup_analytics(session: Session, campaign_ids: list[int]) -> tuple[dict, dict[int, dict]]:
+    empty = {
+        'sent': 0, 'replied': 0, 'positive': 0, 'pending': 0,
+        'reply_rate': None, 'positive_reply_rate': None, 'area_outcomes': [],
+        'send_history': [],
+    }
+    if not campaign_ids:
+        return dict(empty), {}
+    followups = (session.query(
+        Conversation.campaign_id, Message.conversation_id, Message.created_at,
+        Message.event_type,
+    ).join(
+        Conversation, Conversation.id == Message.conversation_id,
+    ).filter(
+        Conversation.campaign_id.in_(campaign_ids),
+        Message.event_type.like('ai.followup.%'),
+        ~Message.status.in_(campaign_service.NON_DELIVERED_STATUSES),
+    ).order_by(Message.created_at, Message.id).all())
+    first_followup: dict[int, tuple[int, datetime]] = {}
+    history_by_campaign: dict[int, dict[str, dict]] = {
+        campaign_id: {} for campaign_id in campaign_ids
+    }
+    for campaign_id, conversation_id, created_at, event_type in followups:
+        first_followup.setdefault(conversation_id, (campaign_id, created_at))
+        history = history_by_campaign[campaign_id].setdefault(event_type, {
+            'event_type': event_type, 'sent_at': None, 'last_sent_at': None,
+            'count': 0,
+        })
+        history['count'] += 1
+        if created_at is not None:
+            stamp = created_at.isoformat()
+            history['sent_at'] = history['sent_at'] or stamp
+            history['last_sent_at'] = stamp
+
+    conversation_ids = list(first_followup)
+    replied_ids = set()
+    if conversation_ids:
+        for conversation_id, created_at in session.query(
+            Message.conversation_id, Message.created_at,
+        ).filter(
+            Message.conversation_id.in_(conversation_ids),
+            Message.direction == 'inbound',
+        ).all():
+            followup_at = first_followup[conversation_id][1]
+            if created_at is None or followup_at is None or created_at >= followup_at:
+                replied_ids.add(conversation_id)
+
+    positive_ids = ({row[0] for row in session.query(Conversation.id).filter(
+        Conversation.id.in_(replied_ids),
+        or_(
+            Conversation.lead_status.in_(POSITIVE_REPLY_STATUSES),
+            Conversation.meeting_booked.is_(True),
+        ),
+    ).all()} if replied_ids else set())
+    area_by_conversation: dict[int, str] = {}
+    if conversation_ids:
+        for conversation_id, campaign_id, area in session.query(
+            Lead.conversation_id, Lead.campaign_id, Lead.area,
+        ).filter(
+            Lead.conversation_id.in_(conversation_ids),
+            Lead.campaign_id.in_(campaign_ids),
+        ).order_by(Lead.id).all():
+            followup = first_followup.get(conversation_id)
+            if followup and followup[0] == campaign_id:
+                area_by_conversation.setdefault(
+                    conversation_id, str(area or '').strip() or 'Unknown area',
+                )
+    pending = dict(session.query(
+        Conversation.campaign_id, func.count(Conversation.id),
+    ).filter(
+        Conversation.campaign_id.in_(campaign_ids),
+        Conversation.next_followup_at.isnot(None),
+    ).group_by(Conversation.campaign_id).all())
+
+    by_campaign = {
+        campaign_id: {**empty, 'area_outcomes': [], 'send_history': []}
+        for campaign_id in campaign_ids
+    }
+    areas_by_campaign: dict[int, dict[str, dict]] = {
+        campaign_id: {} for campaign_id in campaign_ids
+    }
+    for conversation_id, (campaign_id, _created_at) in first_followup.items():
+        replied = conversation_id in replied_ids
+        positive = conversation_id in positive_ids
+        by_campaign[campaign_id]['sent'] += 1
+        by_campaign[campaign_id]['replied'] += int(replied)
+        by_campaign[campaign_id]['positive'] += int(positive)
+        area = area_by_conversation.get(conversation_id, 'Unknown area')
+        area_key = area.casefold()
+        outcome = areas_by_campaign[campaign_id].setdefault(area_key, {
+            'key': area_key, 'label': area, 'outreached': 0,
+            'replied': 0, 'positive_replies': 0,
+        })
+        outcome['outreached'] += 1
+        outcome['replied'] += int(replied)
+        outcome['positive_replies'] += int(positive)
+    for campaign_id in campaign_ids:
+        metrics = by_campaign[campaign_id]
+        metrics['pending'] = pending.get(campaign_id, 0)
+        metrics['reply_rate'] = (
+            metrics['replied'] / metrics['sent'] if metrics['sent'] else None
+        )
+        metrics['positive_reply_rate'] = (
+            metrics['positive'] / metrics['sent'] if metrics['sent'] else None
+        )
+        metrics['area_outcomes'] = sorted(
+            areas_by_campaign[campaign_id].values(),
+            key=lambda row: (-row['outreached'], row['label'].casefold()),
+        )
+        metrics['send_history'] = list(history_by_campaign[campaign_id].values())
+
+    total = {
+        key: sum(metrics[key] for metrics in by_campaign.values())
+        for key in ('sent', 'replied', 'positive', 'pending')
+    }
+    total['reply_rate'] = total['replied'] / total['sent'] if total['sent'] else None
+    total['positive_reply_rate'] = (
+        total['positive'] / total['sent'] if total['sent'] else None
+    )
+    total_areas: dict[str, dict] = {}
+    for metrics in by_campaign.values():
+        for area in metrics['area_outcomes']:
+            outcome = total_areas.setdefault(area['key'], {
+                'key': area['key'], 'label': area['label'], 'outreached': 0,
+                'replied': 0, 'positive_replies': 0,
+            })
+            for key in ('outreached', 'replied', 'positive_replies'):
+                outcome[key] += area[key]
+    total['area_outcomes'] = sorted(
+        total_areas.values(),
+        key=lambda row: (-row['outreached'], row['label'].casefold()),
+    )
+    total['send_history'] = []
+    return total, by_campaign
 
 
 def _naive_utc(value: datetime) -> datetime:
@@ -204,6 +341,7 @@ def serialize(experiment: Experiment, session: Session,
         Conversation.campaign_id.in_(campaign_ids),
         Conversation.next_followup_at.isnot(None),
     ).group_by(Conversation.campaign_id).all()) if campaign_ids else {})
+    followup_analytics, followup_by_campaign = _followup_analytics(session, campaign_ids)
     enriched_variants = []
     for stored in variants if isinstance(variants, list) else []:
         item = dict(stored)
@@ -219,6 +357,11 @@ def serialize(experiment: Experiment, session: Session,
             experiment.status == 'running' and campaign_id not in followup_started
         )
         item['followup_scheduled_at'] = next_followups.get(campaign_id)
+        item['followup_analytics'] = followup_by_campaign.get(campaign_id, {
+            'sent': 0, 'replied': 0, 'positive': 0, 'pending': 0,
+            'reply_rate': None, 'positive_reply_rate': None, 'area_outcomes': [],
+            'send_history': [],
+        })
         enriched_variants.append(item)
     if outreach_conversations is None:
         outreach_conversations = _outreach_conversation_counts(
@@ -256,6 +399,7 @@ def serialize(experiment: Experiment, session: Session,
         'outreach_conversations': outreach_conversations,
         'outreached_leads': outreached_leads,
         'not_contacted': not_contacted,
+        'followup_analytics': followup_analytics,
         'outreach_complete': outreach_complete,
         'expected_max_cost': experiment.expected_max_cost,
         'error': experiment.error or '',
