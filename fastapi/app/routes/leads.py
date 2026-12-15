@@ -158,9 +158,9 @@ def _lead_pool_cache_key(user: User, search, addresses, signals, stage, states, 
     have both changed: owners who already have an outreach conversation are
     left out, the Unreachable rows with them, and `unreachable` is new. A
     payload cached under an older rule would put those rows back on screen,
-    or arrive without the counts the view reads.
+    or arrive without the counts the view reads. v4 adds `phone_lookup_at`.
     """
-    return ('lead-pool-v3', cache.DASHBOARD_TABLES,
+    return ('lead-pool-v4', cache.DASHBOARD_TABLES,
             {'user': user.id, 'role': user.role, 'search': search,
              'addresses': addresses, 'signals': signals, 'stage': stage, 'states': states,
              'cities': cities, 'zip_codes': zip_codes, 'bounds': [north, south, east, west],

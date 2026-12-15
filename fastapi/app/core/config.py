@@ -129,6 +129,10 @@ def load_config():
         'followup_gap_hours': float(os.getenv('BOBBIE_FOLLOWUP_GAP_HOURS', sms_cfg.get('followup_gap_hours', 72))),
         'followup_max_attempts': int(os.getenv('BOBBIE_FOLLOWUP_MAX_ATTEMPTS', sms_cfg.get('followup_max_attempts', 1))),
         'followup_poll_seconds': float(os.getenv('BOBBIE_FOLLOWUP_POLL_SECONDS', sms_cfg.get('followup_poll_seconds', 60))),
+        'followup_retry_base_seconds': float(os.getenv(
+            'BOBBIE_FOLLOWUP_RETRY_BASE_SECONDS',
+            sms_cfg.get('followup_retry_base_seconds', sms_cfg.get('followup_poll_seconds', 60)),
+        )),
     }
     # ChromaDB lives inside the project and remains the default. Qdrant is
     # selected only when both server-side credentials are present and valid.

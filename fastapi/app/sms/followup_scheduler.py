@@ -41,6 +41,10 @@ def schedule_initial_followup(session, conversation: Conversation, now: datetime
         return
     now = now or datetime.utcnow()
     conversation.followup_attempt_count = 0
+    conversation.followup_retry_count = 0
+    conversation.followup_last_failure_code = None
+    conversation.followup_last_http_status = None
+    conversation.followup_last_failure_reason = None
     conversation.followup_started_at = now
     conversation.final_followup_sent_at = None
     conversation.dead_at = None
@@ -123,6 +127,27 @@ def process_due_conversation(session, conversation_id: int,
         return 'dead'
 
     attempt = conversation.followup_attempt_count + 1
+    in_flight = (session.query(Message).filter(
+        Message.conversation_id == conversation.id,
+        Message.event_type == f'ai.followup.{attempt}',
+        Message.status == 'submitting',
+    ).order_by(Message.id.desc()).first())
+    if in_flight is not None:
+        # A previous process stopped after durably recording intent but before
+        # recording Telnyx's response. Acceptance is unknowable, so resending
+        # could duplicate an owner-facing SMS.
+        in_flight.status = 'delivery_unconfirmed'
+        in_flight.failure_reason = (
+            'Application restarted while provider submission was in flight; not retried.'
+        )
+        conversation.followup_retry_count += 1
+        conversation.followup_last_failure_reason = in_flight.failure_reason
+        conversation.next_followup_at = None
+        session.add_all([in_flight, conversation])
+        session.commit()
+        logger.warning('[followup] conversation=%s cadence_attempt=%s outcome=uncertain '
+                       'reason=stale_submission', conversation.id, attempt)
+        return 'uncertain'
     if custom_followup:
         lead = (session.query(Lead).filter(Lead.conversation_id == conversation.id,
                                            Lead.campaign_id == campaign.id).first())
@@ -155,14 +180,38 @@ def process_due_conversation(session, conversation_id: int,
     try:
         send_and_store_message(session, conversation, message, f'ai.followup.{attempt}', True)
     except SmsDeliveryError as error:
-        conversation.next_followup_at = now + timedelta(minutes=10)
+        conversation.followup_retry_count += 1
+        conversation.followup_last_failure_code = error.provider_code
+        conversation.followup_last_http_status = error.http_status
+        conversation.followup_last_failure_reason = str(error)[:2000]
+        retry_limit = max(int(settings['sms_submission']['max_attempts']), 1)
+        if error.retryable and conversation.followup_retry_count < retry_limit:
+            delay_seconds = error.retry_after or (
+                max(float(settings['sms']['followup_retry_base_seconds']), 1)
+                * (2 ** (conversation.followup_retry_count - 1))
+            )
+            conversation.next_followup_at = now + timedelta(seconds=delay_seconds)
+            outcome = 'retry'
+        else:
+            # Explicit rejections and uncertain acceptance are terminal. The
+            # latter must never be resent because Telnyx may have accepted it.
+            conversation.next_followup_at = None
+            outcome = 'uncertain' if error.ambiguous else 'failed'
         session.add(conversation)
         session.commit()
-        logger.warning('[followup] conversation=%s attempt=%s retry=true error=%s',
-                       conversation.id, attempt, error)
-        return 'retry'
+        logger.warning(
+            '[followup] conversation=%s cadence_attempt=%s submission_attempt=%s '
+            'outcome=%s provider_code=%s http_status=%s error=%s',
+            conversation.id, attempt, conversation.followup_retry_count, outcome,
+            error.provider_code, error.http_status, error,
+        )
+        return outcome
 
     conversation.followup_attempt_count = attempt
+    conversation.followup_retry_count = 0
+    conversation.followup_last_failure_code = None
+    conversation.followup_last_http_status = None
+    conversation.followup_last_failure_reason = None
     conversation.next_followup_at = None if custom_followup else now + _hours('followup_gap_hours')
     if attempt >= maximum:
         conversation.final_followup_sent_at = now
@@ -188,16 +237,19 @@ def run_due_followups(now: datetime | None = None) -> dict[str, int]:
         session = SessionLocal()
         try:
             # Atomically claim the due row so concurrent app workers cannot send it twice.
+            # A short persisted lease prevents concurrent sends. If this
+            # process dies before finishing, the row becomes due again.
             claimed = session.query(Conversation).filter(
                 Conversation.id == conversation_id,
                 Conversation.next_followup_at.isnot(None),
                 Conversation.next_followup_at <= now,
-            ).update({Conversation.next_followup_at: None}, synchronize_session=False)
+            ).update({Conversation.next_followup_at: now + timedelta(minutes=10)},
+                     synchronize_session=False)
             session.commit()
             if not claimed:
                 continue
             outcome = process_due_conversation(session, conversation_id, now)
-            counts[outcome] += 1
+            counts[outcome] = counts.get(outcome, 0) + 1
         except Exception as error:  # noqa: BLE001 - one lead must not stop the scheduler
             session.rollback()
             logger.exception('[followup] conversation=%s processing failed: %s', conversation_id, error)

@@ -7,6 +7,7 @@ import { readAuthSession } from "@/features/auth/lib/auth-storage";
 import { listMyAssignedLeads, updateMyLeadStage } from "../api/assignments-api";
 import type { AssignmentLead, AssignmentStage } from "../types/assignments.types";
 import { NotificationBell } from "@/features/dashboard/components/notification-bell";
+import { leadActivity } from "@/features/leads/lib/lead-activity";
 
 const STAGES: { value: AssignmentStage; label: string }[] = [
   { value: "new", label: "New" },
@@ -20,11 +21,6 @@ const STAGES: { value: AssignmentStage; label: string }[] = [
   { value: "no_response", label: "No response" },
   { value: "dnc", label: "Do not contact" },
 ];
-
-function activity(value: string | null): string {
-  if (!value) return "—";
-  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(new Date(value));
-}
 
 export function AgentLeadsView({ focusLeadId = null }: { focusLeadId?: number | null }) {
   const focusedRowRef = useRef<HTMLTableRowElement | null>(null);
@@ -140,7 +136,7 @@ export function AgentLeadsView({ focusLeadId = null }: { focusLeadId?: number | 
                     {STAGES.find((stage) => stage.value === lead.assignment_stage)?.label}
                     <span className="agent-stage-chevron" aria-hidden="true" />
                   </button></td>
-                  <td className="leads-activity">{activity(lead.last_activity_at)}</td>
+                  <td className="leads-activity">{(() => { const activity = leadActivity(lead, "date"); return <span title={activity.title}>{activity.label}</span>; })()}</td>
                   <td>{lead.phone ? <a href={`tel:${lead.phone}`}>{lead.phone}</a> : "—"}</td>
                 </tr>
               ))}</tbody>

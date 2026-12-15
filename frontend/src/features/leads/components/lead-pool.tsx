@@ -60,6 +60,7 @@ import {
   ZIP_ICON,
   CITY_ICON,
 } from "./lead-filterComponents";
+import { leadActivity } from "@/features/leads/lib/lead-activity";
 
 
 const EMPTY_POOL: LeadPoolResponse = {
@@ -107,21 +108,6 @@ function scoreClass(score: number): string {
   if (score >= 80) return "strong";
   if (score >= 70) return "fair";
   return "plain";
-}
-
-function relativeTime(value: string | null): string {
-  if (!value) return "Just added";
-  const stamp = new Date(/[Z+]/.test(value) ? value : `${value}Z`);
-  if (Number.isNaN(stamp.getTime())) return "Just added";
-
-  const minutes = Math.round((Date.now() - stamp.getTime()) / 60000);
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes} ${minutes === 1 ? "minute" : "minutes"} ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
-  const days = Math.round(hours / 24);
-  if (days < 30) return `${days} ${days === 1 ? "day" : "days"} ago`;
-  return stamp.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
 }
 
 type LeadPoolProps = {
@@ -1584,7 +1570,7 @@ useEffect(() => {
                       {stageLabels[lead.stage] ?? lead.stage}
                     </span>
                   </td>
-                  <td className="leads-activity">{relativeTime(lead.last_activity_at)}</td>
+                  <td className="leads-activity">{(() => { const activity = leadActivity(lead); return <span title={activity.title}>{activity.label}</span>; })()}</td>
                   <td className="leads-row-actions">
                     <button
                       type="button"

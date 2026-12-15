@@ -355,6 +355,8 @@ def serialize(lead: Lead, now: datetime | None = None) -> dict:
         'outreach_reason': lead.outreach_reason,
         'stage': derive_stage(lead, now),
         'last_activity_at': lead.last_activity_at,
+        # When Telnyx last checked the line type; the only activity a non-mobile lead has.
+        'phone_lookup_at': lead.phone_lookup_at,
         'conversation_id': lead.conversation_id,
         'created_at': lead.created_at,
     }

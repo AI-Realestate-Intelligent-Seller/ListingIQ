@@ -112,6 +112,12 @@ class Conversation(Base):
     # Persisted Bobbie no-response cadence. A null due time means no proactive
     # follow-up is scheduled (owner replied, human takeover, or terminal state).
     followup_attempt_count = Column(Integer, nullable=False, default=0)
+    # Provider submission retries for the currently due follow-up. This is
+    # separate from followup_attempt_count, which counts accepted cadence texts.
+    followup_retry_count = Column(Integer, nullable=False, default=0)
+    followup_last_failure_code = Column(String(50), nullable=True)
+    followup_last_http_status = Column(Integer, nullable=True)
+    followup_last_failure_reason = Column(Text, nullable=True)
     followup_started_at = Column(DateTime, nullable=True)
     next_followup_at = Column(DateTime, nullable=True, index=True)
     final_followup_sent_at = Column(DateTime, nullable=True)
@@ -177,6 +183,7 @@ class Message(Base):
     # Keep them with the message so the UI can explain a failure instead of
     # incorrectly presenting the conversation as merely awaiting a reply.
     failure_code = Column(String(50), nullable=True)
+    provider_http_status = Column(Integer, nullable=True)
     failure_reason = Column(Text, nullable=True)
 
     created_at = Column(
@@ -336,6 +343,8 @@ class OutboundSmsJob(Base):
     worker_id = Column(String(80), nullable=True)
     telnyx_id = Column(String(128), nullable=True, index=True)
     last_error = Column(Text, nullable=True)
+    error_code = Column(String(50), nullable=True)
+    error_http_status = Column(Integer, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 

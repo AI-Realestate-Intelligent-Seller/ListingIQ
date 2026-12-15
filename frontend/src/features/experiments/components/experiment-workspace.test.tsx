@@ -1,8 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Campaign } from "@/features/campaigns/types/campaigns.types";
-
 import { ExperimentWorkspace } from "./experiment-workspace";
 
 const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), cancel: vi.fn(), pool: vi.fn() }));
@@ -98,6 +96,32 @@ describe("ExperimentWorkspace", () => {
     expect(toast.textContent).toContain("4 owners");
   });
 
+  it("shows processing after Send now, then announces the launch and finished outreach", async () => {
+    const base = { id: 9, name: "Tone test", goal_notes: "", test_dimension: "tone", test_dimension_other: "", winner_metric: "reply_rate", allocation_mode: "balanced", timezone: "UTC", scheduled_at: new Date().toISOString(), variants: [{ label: "Variant A", campaign_id: 11, lead_count: 4, message_template: "Hi", followup_enabled: false, followup_template: null, followup_delay_hours: null, color_index: 0 }], campaign_ids: [11], total_leads: 4, outreach_conversations: 0, outreach_complete: false, expected_max_cost: .078, error: "", launched_at: new Date().toISOString(), cancelled_at: null, created_at: new Date().toISOString() };
+    api.create.mockResolvedValue({ ...base, status: "launching" });
+    render(<ExperimentWorkspace token="token" open onClose={vi.fn()} onUnauthorized={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findAllByText("2 leads");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Send now" }));
+      await waitFor(() => expect(screen.getByRole("status").textContent).toContain("is processing"));
+
+      api.list.mockResolvedValue([{ ...base, status: "running" }]);
+      await vi.advanceTimersByTimeAsync(8000);
+      await waitFor(() => expect(screen.getByRole("status").textContent).toContain("launched successfully"));
+
+      api.list.mockResolvedValue([{ ...base, status: "running", outreach_conversations: 4, outreach_complete: true }]);
+      await vi.advanceTimersByTimeAsync(8000);
+      await waitFor(() => expect(screen.getByRole("status").textContent).toContain("outreach completed"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("announces a failed launch as an error", async () => {
     api.create.mockImplementation(async (payload) => ({ ...payload, id: 9, status: "failed", variants: [], campaign_ids: [], total_leads: 4, outreach_conversations: 0, outreach_complete: false, expected_max_cost: .078, error: "Variant A has no eligible leads remaining.", launched_at: null, cancelled_at: null, created_at: new Date().toISOString() }));
     render(<ExperimentWorkspace token="token" open onClose={vi.fn()} onUnauthorized={vi.fn()} />);
@@ -131,6 +155,30 @@ describe("ExperimentWorkspace", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("still announces finished outreach after a hard refresh", async () => {
+    const running = { id: 7, name: "Tone test", goal_notes: "", test_dimension: "tone", test_dimension_other: "", winner_metric: "reply_rate", allocation_mode: "balanced", timezone: "UTC", scheduled_at: "2026-11-01T12:00:00Z", status: "running", variants: [{ label: "Variant A", campaign_id: 101, lead_count: 5, message_template: "Hi", followup_enabled: false, followup_template: null, followup_delay_hours: null, color_index: 0 }], campaign_ids: [101], total_leads: 5, outreach_conversations: 0, outreach_complete: false, expected_max_cost: .1, error: "", launched_at: "2026-11-01T12:00:00Z", cancelled_at: null, created_at: "2026-11-01T11:00:00Z" };
+    api.list.mockResolvedValueOnce([running]);
+    const first = render(<ExperimentWorkspace token="token" open={false} onClose={vi.fn()} onUnauthorized={vi.fn()} />);
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(localStorage.getItem("listingiq:experiment-progress:current")).toContain("\"7\""));
+    first.unmount();
+
+    // Outreach finished while the page was reloading: the first load after it still announces.
+    api.list.mockResolvedValue([{ ...running, outreach_conversations: 5, outreach_complete: true }]);
+    render(<ExperimentWorkspace token="token" open={false} onClose={vi.fn()} onUnauthorized={vi.fn()} />);
+    const toast = await screen.findByRole("status");
+    expect(toast.textContent).toContain("outreach completed");
+    expect(localStorage.getItem("listingiq:experiment-progress:current")).toBe("{}");
+  });
+
+  it("does not announce an experiment that was already complete on first sight", async () => {
+    api.list.mockResolvedValue([{ id: 8, name: "Old test", goal_notes: "", test_dimension: "tone", test_dimension_other: "", winner_metric: "reply_rate", allocation_mode: "balanced", timezone: "UTC", scheduled_at: "2026-11-01T12:00:00Z", status: "running", variants: [], campaign_ids: [101], total_leads: 5, outreach_conversations: 5, outreach_complete: true, expected_max_cost: .1, error: "", launched_at: "2026-11-01T12:00:00Z", cancelled_at: null, created_at: "2026-11-01T11:00:00Z" }]);
+    render(<ExperimentWorkspace token="token" open={false} onClose={vi.fn()} onUnauthorized={vi.fn()} />);
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("defaults new follow-ups to 48 hours", async () => {
@@ -179,66 +227,58 @@ describe("ExperimentWorkspace", () => {
     expect(onRouteChange).toHaveBeenCalledWith("drafted");
 
     first.unmount();
-    render(<ExperimentWorkspace token="token" open={false} onClose={vi.fn()} onUnauthorized={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Drafted 1" }));
+    render(<ExperimentWorkspace token="token" open={false} routeSection="drafted" onClose={vi.fn()} onUnauthorized={vi.fn()} />);
     expect(await screen.findByText("Saved tone draft")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Continue editing" }));
     expect(screen.getByRole("dialog", { name: "Edit experiment draft" })).toBeTruthy();
     expect((screen.getByRole("textbox", { name: "Experiment name" }) as HTMLInputElement).value).toBe("Saved tone draft");
   });
 
-  it("applies the general date and outcome filters to scheduled experiments", async () => {
-    const onOpenDetail = vi.fn();
-    const base = { goal_notes: "Compare which message earns more owner replies.", test_dimension: "tone", test_dimension_other: "", winner_metric: "reply_rate", allocation_mode: "balanced", timezone: "UTC", status: "running", variants: [{ label: "Variant A", campaign_id: 101, lead_count: 10, message_template: "Hi {{first_name}}, would you consider selling?", followup_enabled: false, followup_template: null, followup_delay_hours: null, color_index: 0 }], total_leads: 10, outreach_conversations: 8, outreach_complete: false, expected_max_cost: .195, error: "", launched_at: null, cancelled_at: null, created_at: "2026-11-01T00:00:00Z" };
-    api.list.mockResolvedValue([
-      { ...base, id: 1, name: "Positive experiment", campaign_ids: [101], scheduled_at: "2026-11-10T12:00:00Z" },
-      { ...base, id: 2, name: "No reply experiment", campaign_ids: [102], scheduled_at: "2026-11-12T12:00:00Z" },
-    ]);
-    const campaign = (id: number, replied: number, positive: number): Campaign => ({ id, name: `Campaign ${id}`, message_template: "Hi", outreach_reason: "", group_reason_mode: false, status: "sent", sent_at: "2026-11-10T12:00:00Z", created_at: "2026-11-09T12:00:00Z", recipients: 10, delivered: 10, replied, positive_replies: positive, no_reply: 10 - replied, not_sent: 0, broker_id: 1, broker_name: "Broker", broker_email: "broker@example.com", broker_role: "broker" });
-    render(<ExperimentWorkspace token="token" open={false} campaigns={[campaign(101, 3, 1), campaign(102, 0, 0)]} dateFrom="2026-11-01" dateTo="2026-11-11" outcomeFilter="positive" onOpenDetail={onOpenDetail} onClose={vi.fn()} onUnauthorized={vi.fn()} />);
-    expect(await screen.findByText("Positive experiment")).toBeTruthy();
-    expect(screen.queryByText("No reply experiment")).toBeNull();
-    expect(screen.getByText("1 positive")).toBeTruthy();
-    expect(screen.getByText("10 properties outreached")).toBeTruthy();
-    expect(screen.getByText("8 conversations")).toBeTruthy();
-    expect(screen.queryByRole("combobox", { name: "Status" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Status All statuses" }));
-    expect(screen.getByRole("listbox", { name: "Status" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("option", { name: "Running" }));
-    expect(screen.getByRole("button", { name: "Status Running" })).toBeTruthy();
-    expect(screen.queryByRole("listbox", { name: "Status" })).toBeNull();
-    const tabs = screen.getByRole("navigation", { name: "Experiment status" }).querySelectorAll("button");
-    expect(tabs[0].textContent).toContain("Launched");
-    expect(tabs[1].textContent).toContain("Drafted");
-    fireEvent.click(screen.getByRole("button", { name: "View details" }));
-    expect(onOpenDetail).toHaveBeenCalledWith(1);
-    expect(screen.queryByText("Compare which message earns more owner replies.")).toBeNull();
-    expect(screen.queryByText("Hi {{first_name}}, would you consider selling?")).toBeNull();
-    expect(screen.queryByText("FOLLOW-UP SCHEDULE")).toBeNull();
+  it("shows drafts only on the drafted route and no longer lists launched experiments", async () => {
+    const onDraftCountChange = vi.fn();
+    const onCloseDrafts = vi.fn();
+    api.list.mockResolvedValue([{ id: 1, name: "Launched experiment", goal_notes: "", test_dimension: "tone", test_dimension_other: "", winner_metric: "reply_rate", allocation_mode: "balanced", timezone: "UTC", scheduled_at: "2026-11-10T12:00:00Z", status: "scheduled", variants: [], campaign_ids: [], total_leads: 0, outreach_conversations: 0, outreach_complete: false, expected_max_cost: 0, error: "", launched_at: null, cancelled_at: null, created_at: "2026-11-01T12:00:00Z" }]);
+    localStorage.setItem("listingiq:experiment-drafts:current", JSON.stringify([{ id: "draft-1", name: "Draft experiment 1", updatedAt: "2026-11-10T12:00:00Z", step: 2, variants: [], dimension: ["tone"], dimensionOther: "" }]));
+
+    const view = render(<ExperimentWorkspace token="token" open={false} onDraftCountChange={onDraftCountChange} onCloseDrafts={onCloseDrafts} onClose={vi.fn()} onUnauthorized={vi.fn()} />);
+    await waitFor(() => expect(onDraftCountChange).toHaveBeenLastCalledWith(1));
+    expect(screen.queryByText("Draft experiment 1")).toBeNull();
+    expect(screen.queryByText("Launched experiment")).toBeNull();
+
+    view.rerender(<ExperimentWorkspace token="token" open={false} routeSection="drafted" onDraftCountChange={onDraftCountChange} onCloseDrafts={onCloseDrafts} onClose={vi.fn()} onUnauthorized={vi.fn()} />);
+    expect(screen.getByText("Draft experiment 1")).toBeTruthy();
+    expect(screen.queryByText("Launched experiment")).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Experiment status" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close drafts" }));
+    expect(onCloseDrafts).toHaveBeenCalled();
   });
 
-  it("enables the overview scroller only after the active tab has more than three cards", async () => {
-    const launched = Array.from({ length: 4 }, (_, index) => ({
-      id: index + 1, name: `Launched experiment ${index + 1}`, goal_notes: "",
-      test_dimension: "tone", test_dimension_other: "", winner_metric: "reply_rate",
-      allocation_mode: "balanced", timezone: "UTC", scheduled_at: `2026-11-${10 + index}T12:00:00Z`,
-      status: "scheduled", variants: [], campaign_ids: [], total_leads: 0,
-      outreach_conversations: 0, outreach_complete: false, expected_max_cost: 0,
-      error: "", launched_at: null, cancelled_at: null, created_at: "2026-11-01T12:00:00Z",
-    }));
+  it("reports loaded experiments and opens the detail card after a launch", async () => {
+    const onExperimentsChange = vi.fn();
+    const onOpenDetail = vi.fn();
+    render(<ExperimentWorkspace token="token" open onExperimentsChange={onExperimentsChange} onOpenDetail={onOpenDetail} onClose={vi.fn()} onUnauthorized={vi.fn()} />);
+    await waitFor(() => expect(onExperimentsChange).toHaveBeenCalledWith([]));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findAllByText("2 leads");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Schedule experiment" }));
+
+    await waitFor(() => expect(onOpenDetail).toHaveBeenCalledWith(9));
+    expect(onExperimentsChange).toHaveBeenLastCalledWith([expect.objectContaining({ id: 9, status: "scheduled" })]);
+  });
+
+  it("enables the drafts scroller only after more than three drafts", async () => {
     const drafts = Array.from({ length: 4 }, (_, index) => ({
       id: `draft-${index + 1}`, name: `Draft experiment ${index + 1}`,
       updatedAt: `2026-11-${10 + index}T12:00:00Z`, step: 2,
       variants: [], dimension: ["tone"], dimensionOther: "",
     }));
-    api.list.mockResolvedValue(launched);
     localStorage.setItem("listingiq:experiment-drafts:current", JSON.stringify(drafts));
 
-    render(<ExperimentWorkspace token="token" open={false} onClose={vi.fn()} onUnauthorized={vi.fn()} />);
+    render(<ExperimentWorkspace token="token" open={false} routeSection="drafted" onClose={vi.fn()} onUnauthorized={vi.fn()} />);
 
-    await screen.findByText("Launched experiment 4");
-    expect(screen.getByLabelText("Launched experiments").classList.contains("scrollable")).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Drafted 4" }));
     await screen.findByText("Draft experiment 4");
     expect(screen.getByLabelText("Drafted experiments").classList.contains("scrollable")).toBe(true);
   });

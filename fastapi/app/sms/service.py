@@ -27,6 +27,8 @@ from .runtime_context import (
     runtime_context_is_current,
 )
 from .classifier import classify_lead_message, finalized_lead_status, is_opt_out, is_realtor, merge_lead_status, seller_signals
+from .delivery_errors import classify_sms_failure
+from .suppression import recipient_is_suppressed, suppress_recipient
 from .policy import (
     ai_debug, ai_debug_begin, ai_debug_enabled, ai_debug_safely, ai_debug_set, ai_debug_state, asked_questions,
     escalation_reason, estimate_sms_segments, meeting_offer_permitted, visit_only_refusal,
@@ -73,11 +75,17 @@ class SmsDeliveryError(RuntimeError):
     """Outbound SMS could not be handed to the simulator or Telnyx."""
 
     def __init__(self, message: str, *, retryable: bool = False,
-                 ambiguous: bool = False, retry_after: float | None = None):
+                 ambiguous: bool = False, retry_after: float | None = None,
+                 provider_code: str | None = None, http_status: int | None = None,
+                 category: str | None = None, suppress_recipient: bool = False):
         super().__init__(message)
         self.retryable = retryable
         self.ambiguous = ambiguous
         self.retry_after = retry_after
+        self.provider_code = provider_code
+        self.http_status = http_status
+        self.category = category
+        self.suppress_recipient = suppress_recipient
 
 
 # ---------------------------------------------------------------------------
@@ -180,33 +188,53 @@ def send_sms(payload: dict) -> dict:
         # The provider may have accepted the request before the client timed
         # out. Retrying could create a duplicate SMS, so this is terminal and
         # deliberately distinct from an explicit rejection.
-        raise SmsDeliveryError(str(exc), ambiguous=True) from exc
+        failure = classify_sms_failure(transport_ambiguous=True)
+        raise SmsDeliveryError(str(exc), ambiguous=failure.ambiguous,
+                               category=failure.category) from exc
     except requests.RequestException as exc:
         if is_simulation:
             raise SmsDeliveryError(
                 f'Outbound simulator is unavailable at {url}. Start it with: python3 Simulation/outbound.py'
             ) from exc
-        raise SmsDeliveryError(str(exc), ambiguous=True) from exc
+        failure = classify_sms_failure(transport_ambiguous=True)
+        raise SmsDeliveryError(str(exc), ambiguous=failure.ambiguous,
+                               category=failure.category) from exc
 
     try:
         parsed = response.json()
     except ValueError:
+        failure = classify_sms_failure(
+            http_status=response.status_code,
+            transport_ambiguous=bool(response.ok),
+        )
         raise SmsDeliveryError(
             f"{'Outbound simulator' if is_simulation else 'Telnyx'} responded with non-JSON: {response.text[:200]}",
-            ambiguous=bool(response.ok),
+            retryable=failure.retryable,
+            ambiguous=failure.ambiguous,
+            http_status=response.status_code,
+            category=failure.category,
         )
     if not response.ok:
         errors = parsed.get('errors') or [{}]
-        detail = errors[0].get('detail') if isinstance(errors, list) and errors else json.dumps(parsed)
+        first_error = errors[0] if isinstance(errors, list) and errors and isinstance(errors[0], dict) else {}
+        detail = first_error.get('detail') or first_error.get('title') or json.dumps(parsed)
+        provider_code = str(first_error.get('code') or '').strip() or None
         retry_after = None
         try:
             retry_after = float(response.headers.get('Retry-After', ''))
         except (TypeError, ValueError):
             pass
+        failure = classify_sms_failure(provider_code=provider_code,
+                                       http_status=response.status_code)
         raise SmsDeliveryError(
             f"{'Outbound simulator' if is_simulation else 'Telnyx'} error: {detail}",
-            retryable=response.status_code == 429 or 500 <= response.status_code < 600,
+            retryable=failure.retryable,
+            ambiguous=failure.ambiguous,
             retry_after=retry_after,
+            provider_code=provider_code,
+            http_status=response.status_code,
+            category=failure.category,
+            suppress_recipient=failure.suppress_recipient,
         )
     data = parsed.get('data') or {}
     if not data.get('id'):
@@ -247,32 +275,51 @@ def send_and_store_message(
         except ValueError:
             lead_context = None
 
-    response = send_sms({
-        'to': conversation.contact,
-        'text': text,
-        'simulation_event_type': event_type,
-        'suppress_auto_reply': suppress_auto_reply,
-    })
-
     message = Message(
         conversation_id=conversation.id,
         direction='outbound',
         from_number=sending_number(),
         to_number=conversation.contact,
         text=text,
-        status='queued',
+        status='submitting',
         event_type=event_type,
 
         # NEW
         sender_user_id=sender_user_id,
 
-        telnyx_id=(
-            response.get('data') or {}
-        ).get('id'),
-
         created_at=datetime.utcnow(),
     )
-
+    session.add(message)
+    session.commit()
+    session.refresh(message)
+    try:
+        if recipient_is_suppressed(session, conversation.contact):
+            raise SmsDeliveryError(
+                'This recipient has opted out and cannot be contacted.',
+                provider_code='recipient_suppressed', category='recipient_opted_out',
+                suppress_recipient=True,
+            )
+        response = send_sms({
+            'to': conversation.contact,
+            'text': text,
+            'simulation_event_type': event_type,
+            'suppress_auto_reply': suppress_auto_reply,
+        })
+    except SmsDeliveryError as error:
+        message.status = 'delivery_unconfirmed' if error.ambiguous else 'sending_failed'
+        message.failure_code = error.provider_code
+        message.provider_http_status = error.http_status
+        message.failure_reason = str(error)
+        session.add(message)
+        session.commit()
+        if error.suppress_recipient:
+            suppress_recipient(session, conversation.contact)
+        raise
+    message.status = 'queued'
+    message.telnyx_id = (response.get('data') or {}).get('id')
+    message.failure_code = None
+    message.provider_http_status = None
+    message.failure_reason = None
     session.add(message)
     session.commit()
     session.refresh(message)
@@ -479,6 +526,10 @@ def record_inbound_classification(session, conversation: Conversation, text: str
     if 'dnc_alert' in classification:
         updates['dnc_alert'] = bool(classification['dnc_alert'])
     update_lead_progress(session, conversation, **updates)
+    if classification.get('dnc_alert'):
+        # STOP applies to the recipient, not just whichever duplicate thread
+        # happened to receive the webhook.
+        suppress_recipient(session, conversation.contact)
     _log_status_change(session, conversation, previous_status, lead_status)
     log_event(logger, 'sms.classification.completed', conversation_id=conversation.id,
               changed=previous_status != lead_status, previous_status=previous_status,
@@ -597,9 +648,11 @@ def _close_as_realtor(session, conversation: Conversation, status_before: str) -
     log_event(logger, 'sms.ai.realtor_detected', conversation_id=conversation.id)
     _debug_final(REALTOR_APOLOGY, 'ai.closing', 'fallback')
     hand_to_broker(session, conversation)
-    mark_lead_completed(session, conversation, lead_status='realtor', dnc_alert=True)
-    _log_status_change(session, conversation, status_before, 'realtor')
-    send_and_store_message(session, conversation, REALTOR_APOLOGY, 'ai.closing')
+    try:
+        send_and_store_message(session, conversation, REALTOR_APOLOGY, 'ai.closing')
+    finally:
+        mark_lead_completed(session, conversation, lead_status='realtor', dnc_alert=True)
+        _log_status_change(session, conversation, status_before, 'realtor')
     log_event(logger, 'sms.ai.completed', conversation_id=conversation.id, outcome='realtor_apology')
 
 
@@ -636,15 +689,11 @@ def process_ai_reply(conversation_id: int, latest_inbound_text: str) -> None:
 
         if is_opt_out(latest_inbound_text):
             log_event(logger, 'sms.ai.opt_out_detected', conversation_id=conversation.id)
-            reply = 'Understood — I’ll remove you from my outreach list. Take care.'
-            ai_debug('FALLBACK', 'HARDCODED reply selected', rule='opt-out (STOP/DNC) detected', text=reply)
-            _debug_final(reply, 'ai.reply', 'fallback')
             hand_to_broker(session, conversation)
             mark_lead_completed(session, conversation, lead_status='dnc', dnc_alert=True)
             _log_status_change(session, conversation, status_before, 'dnc')
-            send_and_store_message(session, conversation, reply, 'ai.reply')
             log_event(logger, 'sms.ai.completed', conversation_id=conversation.id,
-                      outcome='opt_out_acknowledged')
+                      outcome='opt_out_persisted_no_outbound')
             return
 
         if is_realtor(latest_inbound_text):

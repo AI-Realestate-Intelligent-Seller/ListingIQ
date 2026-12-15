@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
+import { DateField } from "@/components/forms/date-field";
+import { PopoverSelect } from "@/components/forms/popover-select";
 import { RetrievalProgress } from "@/components/loading/retrieval-progress";
 import { exportCampaignAnalysisReport, fetchCampaignAudienceAnalysis, listCampaignsWithProgress } from "@/features/campaigns/api/campaigns-api";
 import type { Campaign, CampaignAudienceDistribution } from "@/features/campaigns/types/campaigns.types";
@@ -18,11 +20,14 @@ import { ExperimentWorkspace } from "@/features/experiments/components/experimen
 import { ExperimentDetailMenu } from "@/features/experiments/components/experiment-detail-menu";
 import { ExperimentFollowupEditor } from "@/features/experiments/components/experiment-followup-editor";
 import { ExperimentRandomLeadEditor } from "@/features/experiments/components/experiment-random-lead-editor";
+import { EXPERIMENT_STAGE_FILTERS, EXPERIMENT_STAGE_LABELS, experimentStage, experimentStageDescription, formatInTimeZone, parseServerDate, type ExperimentStage } from "@/features/experiments/lib/experiment-status";
 import type { Experiment, FollowupAnalytics } from "@/features/experiments/types/experiments.types";
 import { ApiRequestError } from "@/lib/api/http-client";
 import type { QueryProgress } from "@/lib/api/query-progress";
 import { downloadBlobFile } from "@/lib/download-file";
 
+import { niceAxis, tickStyle } from "../lib/chart-axis";
+import { OverallAnalysisPanel } from "./overall-analysis";
 import { campaignMetrics, groupCampaignsByExperiment, type AnalysisMetrics, type TemplateVariant } from "../lib/campaign-analysis";
 
 type AreaOutcome = { key: string; label: string; audience: number; outreached: number; replied: number; positive_replies: number };
@@ -146,16 +151,6 @@ const EMPTY_FOLLOWUP_ANALYTICS: FollowupAnalytics = {
   sent: 0, replied: 0, positive: 0, pending: 0, reply_rate: null,
 };
 
-function FollowupMetricStrip({ analytics }: { analytics: FollowupAnalytics }) {
-  return <div className="analysis-followup-metrics">
-    <div><span>Follow-ups sent</span><strong>{analytics.sent.toLocaleString()}</strong></div>
-    <div><span>Replies after follow-up</span><strong>{analytics.replied.toLocaleString()}</strong></div>
-    <div><span>Positive outcomes</span><strong>{analytics.positive.toLocaleString()}</strong></div>
-    <div><span>Pending</span><strong>{analytics.pending.toLocaleString()}</strong></div>
-    <div><span>Follow-up reply rate</span><strong>{percent(analytics.reply_rate)}</strong></div>
-  </div>;
-}
-
 function OutcomeMetricStrip({ outreached, replied, positive }: Omit<OutcomeSeries, "title">) {
   return <div className="analysis-metric-strip">
     <div><span>Outreached</span><strong>{outreached.toLocaleString()}</strong></div>
@@ -190,14 +185,14 @@ function AreaGroupedBarChart({ areas }: { areas: AreaOutcome[] }) {
     { key: "positive_replies", label: "Positive", color: "#955f82" },
   ] as const;
   const maximum = Math.max(1, ...areas.map((area) => area.outreached));
-  const axisMaximum = Math.ceil(maximum / 10) * 10 || 1;
-  const ticks = [axisMaximum, Math.round(axisMaximum * .75), Math.round(axisMaximum * .5), Math.round(axisMaximum * .25), 0];
+  const axis = niceAxis(maximum);
+  const axisMaximum = axis.max;
   return <figure className="analysis-area-chart" aria-label="Grouped area results">
     <figcaption>{series.map((item) => <span key={item.key}><i style={{ background: item.color }} /><b>{item.label}</b></span>)}</figcaption>
     <div className="analysis-area-chart-body">
-      <div className="analysis-area-chart-axis" aria-hidden="true">{ticks.map((tick, index) => <span key={`${tick}-${index}`}>{tick.toLocaleString()}</span>)}</div>
+      <div className="analysis-area-chart-axis chart-axis" aria-hidden="true">{axis.ticks.map((tick) => <span key={tick.share} style={tickStyle(tick.share)}>{tick.label}</span>)}</div>
       <div className="analysis-area-chart-scroll">
-        <div className="analysis-area-chart-plot" style={{ gridTemplateColumns: `repeat(${areas.length}, minmax(112px, 1fr))` }}>
+        <div className="analysis-area-chart-plot" style={{ gridTemplateColumns: `repeat(${areas.length}, minmax(112px, 1fr))`, "--areas": areas.length } as CSSProperties}>
           {areas.map((area) => <div className="analysis-area-chart-cluster" key={area.key}>
             <div className="analysis-area-chart-bars">{series.map((item) => {
               const value = area[item.key];
@@ -221,12 +216,12 @@ function VariantOutcomeChart({ series }: { series: OutcomeSeries[] }) {
     color: CHART_COLORS[index % CHART_COLORS.length],
   }));
   const maximum = Math.max(1, ...values.flatMap((item) => item.values));
-  const axisMaximum = Math.ceil(maximum / 10) * 10 || 1;
-  const ticks = [axisMaximum, Math.round(axisMaximum * .75), Math.round(axisMaximum * .5), Math.round(axisMaximum * .25), 0];
+  const axis = niceAxis(maximum);
+  const axisMaximum = axis.max;
   return <figure className="analysis-clustered-chart" aria-label="Variant outcome comparison">
     <figcaption>{values.map((item) => <span key={item.title}><i style={{ background: item.color }} /><b>{item.title}</b><small>{percent(item.outreached ? item.replied / item.outreached : null)} reply · {percent(item.outreached ? item.positive / item.outreached : null)} positive</small></span>)}</figcaption>
     <div className="analysis-chart-body">
-      <div className="analysis-chart-axis" aria-hidden="true">{ticks.map((tick, index) => <span key={`${tick}-${index}`}>{tick.toLocaleString()}</span>)}</div>
+      <div className="analysis-chart-axis chart-axis" aria-hidden="true">{axis.ticks.map((tick) => <span key={tick.share} style={tickStyle(tick.share)}>{tick.label}</span>)}</div>
       <div className="analysis-chart-plot">
         {categories.map((category, categoryIndex) => <div className="analysis-chart-cluster" key={category}>
           <div className="analysis-chart-bars">{values.map((item) => {
@@ -252,14 +247,14 @@ function ClusteredBarChart({ items }: { items: ComparisonItem[] }) {
   const categories = ["Outreached", "Replied", "Not replied", "Positive"];
   const series = items.map((item, index) => ({ ...item, ...comparisonValues(item.campaigns), color: CHART_COLORS[index % CHART_COLORS.length] }));
   const maximum = Math.max(1, ...series.flatMap((item) => item.values));
-  const axisMaximum = Math.ceil(maximum / 10) * 10 || 1;
-  const ticks = [axisMaximum, Math.round(axisMaximum * .75), Math.round(axisMaximum * .5), Math.round(axisMaximum * .25), 0];
+  const axis = niceAxis(maximum);
+  const axisMaximum = axis.max;
   return <figure className="analysis-clustered-chart" aria-label="Grouped outcome comparison">
     <figcaption>
       {series.map((item) => <span key={item.title}><i style={{ background: item.color }} /><b>{item.title}</b><small>{percent(item.metrics.replyRate)} reply rate</small></span>)}
     </figcaption>
     <div className="analysis-chart-body">
-      <div className="analysis-chart-axis" aria-hidden="true">{ticks.map((tick, index) => <span key={`${tick}-${index}`}>{tick.toLocaleString()}</span>)}</div>
+      <div className="analysis-chart-axis chart-axis" aria-hidden="true">{axis.ticks.map((tick) => <span key={tick.share} style={tickStyle(tick.share)}>{tick.label}</span>)}</div>
       <div className="analysis-chart-plot">
         {categories.map((category, categoryIndex) => <div className="analysis-chart-cluster" key={category}>
           <div className="analysis-chart-bars">
@@ -286,6 +281,69 @@ function ComparisonCard({ title, message, campaigns, timezone }: ComparisonItem)
   </article>;
 }
 
+/**
+ * A variant has a follow-up when one is configured or was already sent
+ * (a follow-up can be switched off after it went out).
+ */
+function variantHasFollowup(variant: Experiment["variants"][number]): boolean {
+  return variant.followup_enabled || (variant.followup_analytics?.sent ?? 0) > 0;
+}
+
+/** Narrowing set by clicking a performance card, separate from the page filters. */
+type ListFocus = "outreached" | "positive" | "followups" | "followup_sent" | "followup_positive";
+const LIST_FOCUS_LABELS: Record<ListFocus, string> = {
+  outreached: "Experiments with outreach",
+  positive: "Experiments with positive responses",
+  followups: "Experiments with follow-ups",
+  followup_sent: "Experiments with follow-ups sent",
+  followup_positive: "Positive responses after follow-up",
+};
+
+/** An experiment with no delivered outreach yet still gets a list row and a detail card. */
+function pendingExperimentEntry(experiment: Experiment): TemplateVariant {
+  const messages = experiment.variants.map((variant) => ({ label: variant.label, template: variant.message_template, campaignId: variant.campaign_id }));
+  return {
+    key: `experiment:${experiment.id}`,
+    experimentId: experiment.id,
+    name: experiment.name,
+    template: messages[0]?.template ?? "No message template yet",
+    messages,
+    campaigns: [],
+    testedCampaigns: [],
+    draftCampaigns: [],
+    metrics: campaignMetrics([]),
+    latestAt: (parseServerDate(experiment.launched_at) ?? parseServerDate(experiment.scheduled_at) ?? parseServerDate(experiment.created_at))?.getTime() ?? 0,
+  };
+}
+
+function PendingExperimentDetail({ experiment }: { experiment: Experiment }) {
+  const stage = experimentStage(experiment);
+  const facts: [string, string][] = [
+    [stage === "scheduled" ? "Launches" : "Launched", formatInTimeZone(experiment.launched_at ?? experiment.scheduled_at, experiment.timezone)],
+    ["Groups", String(experiment.variants.length)],
+    ["Leads selected", experiment.total_leads.toLocaleString()],
+    ["Expected max cost", `$${experiment.expected_max_cost.toFixed(2)}`],
+  ];
+  return <>
+    <section className={`analysis-pending-status ${stage}`} aria-label="Experiment status">
+      <span className={`experiment-status ${stage}`}>{EXPERIMENT_STAGE_LABELS[stage]}</span>
+      <p>{experimentStageDescription(experiment)}</p>
+      {stage === "processing" || stage === "in_progress" ? <i className="analysis-pending-pulse" aria-hidden="true" /> : null}
+    </section>
+    <dl className="analysis-pending-facts">{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    {experiment.goal_notes.trim() ? <section className="analysis-experiment-goal" aria-label="Experiment goal and notes"><span>GOAL / NOTES</span><p>{experiment.goal_notes}</p></section> : null}
+    <section className="analysis-message-story">
+      {experiment.variants.map((variant) => <div key={variant.campaign_id}>
+        <span>{variant.label.toUpperCase()} · {variant.lead_count.toLocaleString()} {variant.lead_count === 1 ? "LEAD" : "LEADS"}</span>
+        <pre>{variant.message_template}</pre>
+        <small>Follow-up</small>
+        <pre>{variant.followup_enabled && variant.followup_template?.trim() ? `After ${variant.followup_delay_hours ?? 48} hours without a reply: ${variant.followup_template}` : "No follow-up"}</pre>
+      </div>)}
+    </section>
+    <p className="analysis-empty-note">Results, charts and campaign runs appear here once the first opening message is delivered.</p>
+  </>;
+}
+
 export function AnalysisView() {
   const router = useRouter();
   const pathname = usePathname();
@@ -306,6 +364,11 @@ export function AnalysisView() {
   const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>("all");
   const [isOutcomeFilterOpen, setIsOutcomeFilterOpen] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
+  const [draftCount, setDraftCount] = useState(0);
+  const [performanceMode, setPerformanceMode] = useState<DetailMode>("initial");
+  const [listFocus, setListFocus] = useState<ListFocus | null>(null);
+  const browserRef = useRef<HTMLDivElement | null>(null);
+  const [stageFilter, setStageFilter] = useState<ExperimentStage | "all">("all");
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
   const [reportFormat, setReportFormat] = useState<"csv" | "xlsx" | null>(null);
@@ -324,9 +387,28 @@ export function AnalysisView() {
   const comparisonType = routeSection === "comparison" && (analysisTail[1] === "campaigns" || analysisTail[1] === "experiments") ? analysisTail[1] : undefined;
   const comparisonIds = useMemo(() => (searchParams.get("ids") ?? "").split(",").map(Number).filter((id) => Number.isSafeInteger(id) && id > 0), [searchParams]);
 
-  const openManagementRoute = useCallback((section: "drafted" | "launched", id?: string | number) => {
-    const suffix = id === undefined ? "" : `/${encodeURIComponent(String(id))}`;
+  const showOverall = routeSection === "overall";
+  const toggleOverall = useCallback(() => {
+    router.push(showOverall ? analysisBase : `${analysisBase}/overall`, { scroll: false });
+  }, [analysisBase, router, showOverall]);
+  const handleUnauthorized = useCallback(() => {
+    endSession();
+    router.replace("/login?expired=1");
+  }, [router]);
+
+  const showDrafts = routeSection === "drafted";
+  const openManagementRoute = useCallback((section: "drafted", id?: string) => {
+    const suffix = id === undefined ? "" : `/${encodeURIComponent(id)}`;
     router.push(`${analysisBase}/${section}${suffix}`, { scroll: false });
+  }, [analysisBase, router]);
+  const closeDrafts = useCallback(() => {
+    router.push(analysisBase, { scroll: false });
+  }, [analysisBase, router]);
+  const openExperimentDetail = useCallback((id: number) => {
+    setDetailMode("initial");
+    setDetailChartMode("overall");
+    setStageFilter("all");
+    router.push(`${analysisBase}/experiments/${id}`, { scroll: false });
   }, [analysisBase, router]);
 
   const load = useCallback(async () => {
@@ -364,6 +446,34 @@ export function AnalysisView() {
     void load();
   }, [load]);
 
+  /** Re-reads campaign results in the background, without the loading screen. */
+  const refreshCampaigns = useCallback(async () => {
+    if (!token) return;
+    try {
+      const [campaignRows, audienceRows] = await Promise.all([listCampaignsWithProgress(token, () => undefined), fetchCampaignAudienceAnalysis(token)]);
+      setCampaigns(campaignRows);
+      setAudiences(audienceRows);
+    } catch {
+      // A failed background refresh keeps the results already on screen.
+    }
+  }, [token]);
+  const experimentsRef = useRef<Experiment[]>([]);
+  useEffect(() => { experimentsRef.current = experiments; }, [experiments]);
+  const lastCampaignRefreshRef = useRef(0);
+  const handleExperimentsChange = useCallback((items: Experiment[]) => {
+    const previous = new Map(experimentsRef.current.map((item) => [item.id, item]));
+    setExperiments(items);
+    // Launch progress moves experiments from "pending" into real results, so
+    // results are refreshed on each stage change and, while sending, at most twice a minute.
+    const stageChanged = items.some((item) => { const before = previous.get(item.id); return before !== undefined && experimentStage(before) !== experimentStage(item); });
+    const sending = items.some((item) => { const before = previous.get(item.id); return before !== undefined && before.outreach_conversations !== item.outreach_conversations; });
+    const now = Date.now();
+    if (stageChanged || (sending && now - lastCampaignRefreshRef.current > 30_000)) {
+      lastCampaignRefreshRef.current = now;
+      void refreshCampaigns();
+    }
+  }, [refreshCampaigns]);
+
   useEffect(() => {
     const detail = detailPanelRef.current;
     if (!detail) {
@@ -400,15 +510,54 @@ export function AnalysisView() {
   }), [analyzedCampaigns, dateFrom, dateTo, outcomeFilter]);
   const filtersActive = Boolean(dateFrom || dateTo || outcomeFilter !== "all");
   const allVariants = useMemo(() => groupCampaignsByExperiment(analyzedCampaigns, experiments), [analyzedCampaigns, experiments]);
+  const experimentById = useMemo(() => new Map(experiments.map((experiment) => [experiment.id, experiment])), [experiments]);
+  // Launched experiments without delivered outreach (scheduled, processing, failed, just started).
+  const pendingEntries = useMemo(() => {
+    const analyzedKeys = new Set(allVariants.map((variant) => variant.key));
+    return experiments
+      .filter((experiment) => experiment.status !== "cancelled" && !analyzedKeys.has(`experiment:${experiment.id}`))
+      .map(pendingExperimentEntry);
+  }, [allVariants, experiments]);
   const experimentNumberByKey = useMemo(() => {
     const result = new Map<string, number>();
-    let legacyNumber = Math.max(0, ...allVariants.map((variant) => variant.experimentId ?? 0)) + 1;
-    [...allVariants].sort((a, b) => a.latestAt - b.latestAt).forEach((variant) => {
+    const entries = [...allVariants, ...pendingEntries];
+    let legacyNumber = Math.max(0, ...entries.map((variant) => variant.experimentId ?? 0)) + 1;
+    [...entries].sort((a, b) => a.latestAt - b.latestAt).forEach((variant) => {
       result.set(variant.key, variant.experimentId ?? legacyNumber++);
     });
     return result;
-  }, [allVariants]);
+  }, [allVariants, pendingEntries]);
   const variants = useMemo(() => groupCampaignsByExperiment(filteredCampaigns, experiments), [filteredCampaigns, experiments]);
+  const filteredPending = useMemo(() => pendingEntries.filter((entry) => {
+    // Nothing has been delivered yet, so any reply-result filter excludes these.
+    if (outcomeFilter !== "all") return false;
+    const experiment = entry.experimentId ? experimentById.get(entry.experimentId) : undefined;
+    const when = parseServerDate(experiment?.launched_at ?? experiment?.scheduled_at);
+    if (dateFrom && (!when || when < new Date(`${dateFrom}T00:00:00`))) return false;
+    if (dateTo && (!when || when > new Date(`${dateTo}T23:59:59.999`))) return false;
+    return true;
+  }), [dateFrom, dateTo, experimentById, outcomeFilter, pendingEntries]);
+  const stageOf = useCallback((entry: TemplateVariant): ExperimentStage | null => {
+    const experiment = entry.experimentId ? experimentById.get(entry.experimentId) : undefined;
+    return experiment ? experimentStage(experiment) : null;
+  }, [experimentById]);
+  const unfilteredEntryCount = variants.length + filteredPending.length;
+  const listEntries = useMemo(() => [...variants, ...filteredPending]
+    .filter((entry) => stageFilter === "all" || stageOf(entry) === stageFilter)
+    .filter((entry) => {
+      if (!listFocus) return true;
+      if (listFocus === "outreached") return entry.metrics.delivered > 0;
+      if (listFocus === "positive") return entry.metrics.positiveReplies > 0;
+      const experiment = entry.experimentId ? experimentById.get(entry.experimentId) : undefined;
+      if (!experiment) return false;
+      // Only the campaign runs matching the page filters count, like the card totals.
+      const campaignIds = new Set(entry.campaigns.map((campaign) => campaign.id));
+      const groups = experiment.variants.filter((variant) => campaignIds.has(variant.campaign_id));
+      if (listFocus === "followups") return groups.some(variantHasFollowup);
+      if (listFocus === "followup_sent") return groups.some((variant) => (variant.followup_analytics?.sent ?? 0) > 0);
+      return groups.some((variant) => (variant.followup_analytics?.positive ?? 0) > 0);
+    })
+    .sort((a, b) => b.latestAt - a.latestAt || a.key.localeCompare(b.key)), [experimentById, filteredPending, listFocus, stageFilter, stageOf, variants]);
   const audienceByCampaign = useMemo(() => new Map(audiences.map((audience) => [audience.campaign_id, audience])), [audiences]);
   const localTimezone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", []);
   const timezoneByCampaign = useMemo(() => {
@@ -418,11 +567,15 @@ export function AnalysisView() {
     }
     return result;
   }, [experiments]);
-  const routedExperimentId = routeSection === "experiments" ? Number(routeId) : 0;
+  // "/launched/:id" links from before the list merge open the same detail card.
+  const routedExperimentId = routeSection === "experiments" || routeSection === "launched" ? Number(routeId) : 0;
   const routedVariant = Number.isSafeInteger(routedExperimentId) && routedExperimentId > 0
-    ? variants.find((variant) => experimentNumberByKey.get(variant.key) === routedExperimentId)
+    ? listEntries.find((variant) => experimentNumberByKey.get(variant.key) === routedExperimentId)
     : undefined;
-  const activeVariant = routedVariant ?? variants.find((variant) => variant.key === activeTemplateKey) ?? variants[0];
+  // A tap selects immediately; the URL follows a moment later and wins again on back/forward.
+  const activeVariant = listEntries.find((variant) => variant.key === activeTemplateKey) ?? routedVariant ?? listEntries[0];
+  const activeIsPending = Boolean(activeVariant && activeVariant.campaigns.length === 0);
+  const activeStage = activeVariant ? stageOf(activeVariant) : null;
   const activeExperiment = activeVariant?.experimentId
     ? experiments.find((experiment) => experiment.id === activeVariant.experimentId)
     : undefined;
@@ -450,8 +603,14 @@ export function AnalysisView() {
   })) ?? [];
   const followupAreas = combinedAreaOutcomes(activeExperiment?.followup_analytics?.area_outcomes ?? []);
 
+  const routedKey = routedVariant?.key;
   useEffect(() => {
-    if (routeSection !== "experiments" || !routedVariant) return;
+    // Browser navigation to another experiment URL replaces the tapped selection.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (routedKey) setActiveTemplateKey(routedKey);
+  }, [routedKey]);
+  useEffect(() => {
+    if ((routeSection !== "experiments" && routeSection !== "launched") || !routedVariant) return;
     detailPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [routeSection, routedExperimentId, routedVariant]);
   const campaignPages = Math.max(1, Math.ceil((activeVariant?.campaigns.length ?? 0) / CAMPAIGNS_PER_PAGE));
@@ -464,8 +623,11 @@ export function AnalysisView() {
   const overall = campaignMetrics(testedCampaigns);
   const followupOverview = useMemo(() => {
     const includedCampaigns = new Set(filteredCampaigns.map((campaign) => campaign.id));
-    const totals = experiments.flatMap((experiment) => experiment.variants)
-      .filter((variant) => includedCampaigns.has(variant.campaign_id))
+    const hasFollowup = variantHasFollowup;
+    const followupVariants = experiments.flatMap((experiment) => experiment.variants)
+      .filter((variant) => includedCampaigns.has(variant.campaign_id) && hasFollowup(variant));
+    const experimentCount = experiments.filter((experiment) => experiment.variants.some((variant) => includedCampaigns.has(variant.campaign_id) && hasFollowup(variant))).length;
+    const totals = followupVariants
       .reduce((sum, variant) => {
         const metrics = variant.followup_analytics ?? EMPTY_FOLLOWUP_ANALYTICS;
         sum.sent += metrics.sent;
@@ -476,6 +638,8 @@ export function AnalysisView() {
       }, { sent: 0, replied: 0, positive: 0, pending: 0 });
     return {
       ...totals,
+      experiments: experimentCount,
+      campaigns: followupVariants.length,
       reply_rate: totals.sent ? totals.replied / totals.sent : null,
       positive_reply_rate: totals.sent ? totals.positive / totals.sent : null,
       area_outcomes: [],
@@ -538,6 +702,18 @@ export function AnalysisView() {
     router.replace(`${analysisBase}/comparison/${mode === "templates" ? "experiments" : "campaigns"}${query}`, { scroll: false });
   }
 
+  /** A performance card narrows the experiment list to what it counted and brings the list into view. */
+  function focusList(focus: ListFocus | null, mode: DetailMode) {
+    setListFocus(focus);
+    setStageFilter("all");
+    setDetailMode(mode);
+    setDetailChartMode("overall");
+    setCampaignPage(1);
+    // The routed experiment would otherwise stay open even when the card excludes it.
+    if (routeSection === "experiments" || routeSection === "launched") router.push(analysisBase, { scroll: false });
+    requestAnimationFrame(() => browserRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+
   async function downloadReport(format: "csv" | "xlsx"): Promise<void> {
     if (reportFormat) return;
     setReportFormat(format);
@@ -557,62 +733,73 @@ export function AnalysisView() {
       <div><span className="sms-eyebrow">A/B/N TESTING</span><h1 className="view-title">Analysis</h1><p>See which message was sent, who received it, and what happened next.</p></div>
       <div className="analysis-header-actions">
         <div className="report-actions" aria-label="Campaign analytics report"><span>Report</span><button type="button" onClick={() => void downloadReport("csv")} disabled={isLoading || !analyzedCampaigns.length || reportFormat !== null}>{reportFormat === "csv" ? "Preparing…" : "CSV"}</button><button type="button" onClick={() => void downloadReport("xlsx")} disabled={isLoading || !analyzedCampaigns.length || reportFormat !== null}>{reportFormat === "xlsx" ? "Preparing…" : "XLSX"}</button></div>
-        <button type="button" className="button" onClick={() => { setShowCreate(true); openManagementRoute("drafted", "new"); }}>+ New experiment</button><NotificationBell />
+        <button type="button" className={`analysis-overall-button${showOverall ? " active" : ""}`} aria-pressed={showOverall} onClick={toggleOverall} disabled={isLoading || !analyzedCampaigns.length}>Overall analysis</button><button type="button" className={`analysis-overall-button analysis-drafts-button${showDrafts ? " active" : ""}`} aria-pressed={showDrafts} onClick={() => (showDrafts ? closeDrafts() : openManagementRoute("drafted"))}>Drafts <b>{draftCount}</b></button><button type="button" className="button" onClick={() => { setShowCreate(true); openManagementRoute("drafted", "new"); }}>+ New experiment</button><NotificationBell />
       </div>
     </header>
 
     <section className="analysis-general-filters" aria-label="Filter experiments">
       <div className="analysis-filter-intro"><span>FILTER EXPERIMENTS</span><strong>Apply to experiment results, campaign runs, comparisons, and scheduled experiments</strong></div>
-      <label><span>From</span><input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} /></label>
-      <label><span>To</span><input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} /></label>
+      <DateField label="From" value={dateFrom} max={dateTo || undefined} onChange={setDateFrom} />
+      <DateField label="To" value={dateTo} min={dateFrom || undefined} onChange={setDateTo} />
       <div className="analysis-result-filter" ref={outcomeFilterRef}><span id="analysis-result-filter-label">Reply result</span><button type="button" className="analysis-result-filter-trigger" aria-labelledby="analysis-result-filter-label analysis-result-filter-value" aria-haspopup="listbox" aria-expanded={isOutcomeFilterOpen} onClick={() => setIsOutcomeFilterOpen((open) => !open)}><span id="analysis-result-filter-value">{OUTCOME_FILTER_OPTIONS.find(([value]) => value === outcomeFilter)?.[1] ?? "All results"}</span><i aria-hidden="true" /></button>{isOutcomeFilterOpen ? <div className="analysis-result-filter-menu" role="listbox" aria-labelledby="analysis-result-filter-label">{OUTCOME_FILTER_OPTIONS.map(([value, label]) => <button type="button" role="option" aria-selected={outcomeFilter === value} className={outcomeFilter === value ? "selected" : ""} key={value} onClick={() => { setOutcomeFilter(value); setIsOutcomeFilterOpen(false); }}><span>{label}</span>{outcomeFilter === value ? <b aria-hidden="true">✓</b> : null}</button>)}</div> : null}</div>
       {filtersActive ? <button type="button" onClick={() => { setDateFrom(""); setDateTo(""); setOutcomeFilter("all"); setIsOutcomeFilterOpen(false); }}>Clear filters</button> : null}
     </section>
 
-    <ExperimentWorkspace token={token} campaigns={campaigns} dateFrom={dateFrom} dateTo={dateTo} outcomeFilter={outcomeFilter} routeSection={routeSection === "drafted" || routeSection === "launched" ? routeSection : undefined} routeId={routeId} onRouteChange={openManagementRoute} onOpenDetail={(id) => { setDetailMode("initial"); setDetailChartMode("overall"); router.push(`${analysisBase}/experiments/${id}`, { scroll: false }); }} open={showCreate} onClose={() => setShowCreate(false)} onUnauthorized={() => { endSession(); router.replace("/login?expired=1"); }} />
+    <ExperimentWorkspace token={token} routeSection={showDrafts ? "drafted" : undefined} routeId={routeId} onRouteChange={openManagementRoute} onOpenDetail={openExperimentDetail} onExperimentsChange={handleExperimentsChange} onDraftCountChange={setDraftCount} onCloseDrafts={closeDrafts} open={showCreate} onClose={() => setShowCreate(false)} onUnauthorized={handleUnauthorized} />
 
     {errorMessage ? <div className="analysis-error" role="alert"><span>{errorMessage}</span><button type="button" onClick={() => void load()}>Retry</button></div> : null}
     {isLoading ? <RetrievalProgress eyebrow="ANALYSIS" title="Building your campaign story" description="Grouping matching messages and calculating their outcomes." status="Retrieving campaign results" detail="Loading templates, campaigns, areas, and replies" ariaLabel="Loading campaign analysis" progress={loadProgress} progressUnit="campaigns" /> : null}
 
-    {!isLoading && analyzedCampaigns.length > 0 ? <div className="analysis-scroll-area">
-      <section className="analysis-summary" aria-label="Analysis totals">
-        <article><span>Experiments</span><strong>{variants.length}</strong><small>Variant campaigns stay grouped under their experiment</small></article>
-        <article><span>Total campaigns</span><strong>{summaryCampaigns.toLocaleString()}</strong><small>{dashboardSummary ? "Matches the Overview lifetime total" : "Only campaigns matching the current filters are included"}</small></article>
-        <article><span>Leads outreached</span><strong>{summaryOutreached.toLocaleString()}</strong><small>{summaryReplied.toLocaleString()} replied</small></article>
-        <article><span>Positive responses</span><strong>{summaryPositive.toLocaleString()}</strong><small>{percent(summaryReplyRate)} overall reply rate</small></article>
+    {!isLoading && (analyzedCampaigns.length > 0 || pendingEntries.length > 0) ? <div className="analysis-scroll-area">
+      <section className="analysis-performance" aria-label="Performance overview">
+        <header>
+          <div><span>PERFORMANCE</span><h2>{performanceMode === "initial" ? "First outreach results" : "Performance after the first message"}</h2><p>{performanceMode === "initial" ? "Opening messages across every experiment matching the filters." : "Replies count only when they arrived after a persisted follow-up."}</p></div>
+          <div className="analysis-detail-toggle" role="group" aria-label="Performance type"><button type="button" className={performanceMode === "initial" ? "active" : undefined} aria-pressed={performanceMode === "initial"} onClick={() => setPerformanceMode("initial")}>First outreach</button><button type="button" className={performanceMode === "followup" ? "active" : undefined} aria-pressed={performanceMode === "followup"} onClick={() => setPerformanceMode("followup")}>Follow-up performance</button></div>
+        </header>
+        {performanceMode === "initial" ? <div className="analysis-summary" aria-label="Analysis totals">
+          <button type="button" className="analysis-summary-card" onClick={() => focusList(null, "initial")}><span>Experiments</span><strong>{unfilteredEntryCount}</strong><small>Variant campaigns stay grouped under their experiment</small></button>
+          <button type="button" className="analysis-summary-card" onClick={() => focusList(null, "initial")}><span>Total campaigns</span><strong>{summaryCampaigns.toLocaleString()}</strong><small>{dashboardSummary ? "Matches the Overview lifetime total" : "Only campaigns matching the current filters are included"}</small></button>
+          <button type="button" className={`analysis-summary-card${listFocus === "outreached" ? " active" : ""}`} aria-pressed={listFocus === "outreached"} onClick={() => focusList("outreached", "initial")}><span>Leads outreached</span><strong>{summaryOutreached.toLocaleString()}</strong><small>{summaryReplied.toLocaleString()} replied</small></button>
+          <button type="button" className={`analysis-summary-card${listFocus === "positive" ? " active" : ""}`} aria-pressed={listFocus === "positive"} onClick={() => focusList("positive", "initial")}><span>Positive responses</span><strong>{summaryPositive.toLocaleString()}</strong><small>{percent(summaryReplyRate)} overall reply rate</small></button>
+        </div> : <div className="analysis-summary" aria-label="Follow-up analytics overview">
+          <button type="button" className={`analysis-summary-card${listFocus === "followups" ? " active" : ""}`} aria-pressed={listFocus === "followups"} onClick={() => focusList("followups", "followup")}><span>Experiments with follow-ups</span><strong>{followupOverview.experiments.toLocaleString()}</strong><small>At least one group has a follow-up message</small></button>
+          <button type="button" className={`analysis-summary-card${listFocus === "followups" ? " active" : ""}`} aria-pressed={listFocus === "followups"} onClick={() => focusList("followups", "followup")}><span>Total campaigns</span><strong>{followupOverview.campaigns.toLocaleString()}</strong><small>Variant campaigns with a follow-up</small></button>
+          <button type="button" className={`analysis-summary-card${listFocus === "followup_sent" ? " active" : ""}`} aria-pressed={listFocus === "followup_sent"} onClick={() => focusList("followup_sent", "followup")}><span>Leads follow-up sent</span><strong>{followupOverview.sent.toLocaleString()}</strong><small>{followupOverview.replied.toLocaleString()} replied{followupOverview.pending ? ` · ${followupOverview.pending.toLocaleString()} pending` : ""}</small></button>
+          <button type="button" className={`analysis-summary-card${listFocus === "followup_positive" ? " active" : ""}`} aria-pressed={listFocus === "followup_positive"} onClick={() => focusList("followup_positive", "followup")}><span>Positive responses</span><strong>{followupOverview.positive.toLocaleString()}</strong><small>{percent(followupOverview.reply_rate)} follow-up reply rate</small></button>
+        </div>}
       </section>
 
-      <section className="analysis-followup-overview" aria-label="Follow-up analytics overview">
-        <div><span>FOLLOW-UP ANALYTICS</span><h2>Performance after the first message</h2><p>Replies count only when they arrived after a persisted follow-up.</p></div>
-        <FollowupMetricStrip analytics={followupOverview} />
-      </section>
-
-      {filteredCampaigns.length ? <><section className="analysis-compare-toolbar">
+      {unfilteredEntryCount ? <>{filteredCampaigns.length ? <section className="analysis-compare-toolbar">
         <div><span>COMPARE</span><strong>Select two or more experiments or campaign runs</strong></div>
         <div role="group" aria-label="Comparison type">
           <button type="button" className={compareMode === "templates" ? "active" : undefined} onClick={() => { setCompareMode("templates"); recordComparison("templates"); }}>Experiments <b>{comparedTemplates.length}</b></button>
           <button type="button" className={compareMode === "campaigns" ? "active" : undefined} onClick={() => { setCompareMode("campaigns"); recordComparison("campaigns"); }}>Campaigns <b>{comparedCampaigns.length}</b></button>
         </div>
-      </section>
+      </section> : null}
 
-      <div className="analysis-browser">
+      <div className="analysis-browser" ref={browserRef}>
         <aside className="analysis-template-list" aria-label="Experiments" style={detailPanelHeight ? { maxHeight: detailPanelHeight } : undefined}>
-          <div className="analysis-template-list-header"><span>EXPERIMENTS</span><small>{variants.length} unique</small></div>
+          <div className="analysis-template-list-header"><span>EXPERIMENTS</span><small>{listEntries.length} {stageFilter === "all" && !listFocus ? "unique" : "shown"}</small></div>
+          {listFocus ? <div className="analysis-list-focus"><span>{LIST_FOCUS_LABELS[listFocus]}</span><button type="button" aria-label="Show all experiments" onClick={() => setListFocus(null)}>×</button></div> : null}
+          <PopoverSelect className="analysis-stage-filter" label="Status" value={stageFilter} options={EXPERIMENT_STAGE_FILTERS} onChange={setStageFilter} />
           <div className="analysis-template-list-scroll">
-            {variants.map((variant) => <button key={variant.key} type="button" className={variant.key === activeVariant?.key ? "active" : undefined} onClick={() => { setActiveTemplateKey(variant.key); setCampaignPage(1); const experimentId = experimentNumberByKey.get(variant.key); if (experimentId) router.push(`${analysisBase}/experiments/${experimentId}`, { scroll: false }); }}>
+            {listEntries.map((variant) => { const stage = stageOf(variant); const pending = variant.campaigns.length === 0; const experiment = variant.experimentId ? experimentById.get(variant.experimentId) : undefined; return <button key={variant.key} type="button" className={variant.key === activeVariant?.key ? "active" : undefined} onClick={() => { setActiveTemplateKey(variant.key); setCampaignPage(1); const experimentId = experimentNumberByKey.get(variant.key); if (experimentId) router.push(`${analysisBase}/experiments/${experimentId}`, { scroll: false }); }}>
               <span className="analysis-template-list-title"><strong>{variant.name}</strong><small>Experiment #{experimentNumberByKey.get(variant.key)}</small></span>
-              <span className="analysis-template-list-meta"><small>{variant.messages.length} message {variant.messages.length === 1 ? "variant" : "variants"}</small><small>{variant.campaigns.length} campaign {variant.campaigns.length === 1 ? "run" : "runs"}</small></span>
-              <span className="analysis-template-list-results"><em>{variant.metrics.delivered.toLocaleString()} outreached</em><em>{variant.metrics.replied.toLocaleString()} replied</em></span>
-            </button>)}
+              <span className="analysis-template-list-meta">{stage ? <span className={`experiment-status ${stage}`}>{EXPERIMENT_STAGE_LABELS[stage]}</span> : <small>{variant.messages.length} message {variant.messages.length === 1 ? "variant" : "variants"}</small>}<small>{pending ? `${experiment?.total_leads.toLocaleString() ?? 0} leads` : `${variant.campaigns.length} campaign ${variant.campaigns.length === 1 ? "run" : "runs"}`}</small></span>
+              <span className="analysis-template-list-results">{pending && experiment ? <em>{stage === "scheduled" ? `Launches ${formatInTimeZone(experiment.scheduled_at, experiment.timezone)}` : stage === "failed" ? "Launch failed" : "Awaiting first delivery"}</em> : <><em>{variant.metrics.delivered.toLocaleString()} outreached</em><em>{variant.metrics.replied.toLocaleString()} replied</em></>}</span>
+            </button>; })}
+            {!listEntries.length ? <p className="analysis-template-list-empty">No experiments match this view.</p> : null}
           </div>
         </aside>
 
         {activeVariant ? <article className="analysis-template-detail" ref={detailPanelRef}>
           <header>
-            <div><span>EXPERIMENT DETAIL</span><h2>{activeVariant.name}</h2><p>Experiment #{experimentNumberByKey.get(activeVariant.key)} · {activeVariant.campaigns.length} campaign runs · {activeVariant.messages.length} message variants</p></div>
-            <div className="analysis-detail-actions">{activeExperiment ? <div className="analysis-detail-toggle" role="group" aria-label="Experiment detail type"><button type="button" className={detailMode === "initial" ? "active" : undefined} aria-pressed={detailMode === "initial"} onClick={() => setDetailMode("initial")}>Initial</button><button type="button" className={detailMode === "followup" ? "active" : undefined} aria-pressed={detailMode === "followup"} onClick={() => setDetailMode("followup")}>Follow-up</button></div> : null}<a className="analysis-conversation-link" href={dashboardPath(session?.user.role ?? "broker", { view: "followups", campaign_ids: activeVariant.campaigns.map((campaign) => campaign.id).sort((a, b) => a - b) })}>View all conversations</a><label className="analysis-compare-check"><input type="checkbox" checked={templateSelection.includes(activeVariant.key)} onChange={() => { const next = toggleValue(templateSelection, activeVariant.key); setTemplateSelection(next); setCompareMode("templates"); recordComparison("templates", next); }} /> Select experiment to compare</label>{activeExperiment ? <ExperimentDetailMenu experiment={activeExperiment} token={token} onEditFollowup={() => { setRandomLeadEditorExperimentId(null); setFollowupEditorExperimentId(activeExperiment.id); }} onAddRandomLeads={() => { setFollowupEditorExperimentId(null); setRandomLeadEditorExperimentId(activeExperiment.id); }} onRenamed={(updated) => setExperiments((rows) => rows.map((row) => row.id === updated.id ? updated : row))} onError={setErrorMessage} /> : null}</div>
+            <div><span>EXPERIMENT DETAIL{activeStage ? <b className={`experiment-status ${activeStage}`}>{EXPERIMENT_STAGE_LABELS[activeStage]}</b> : null}</span><h2>{activeVariant.name}</h2><p>Experiment #{experimentNumberByKey.get(activeVariant.key)} · {activeIsPending ? `${activeVariant.messages.length} ${activeVariant.messages.length === 1 ? "group" : "groups"} · not yet outreached` : `${activeVariant.campaigns.length} campaign runs · ${activeVariant.messages.length} message variants`}</p></div>
+            <div className={`analysis-detail-actions${activeIsPending ? " only-menu" : ""}`}>{activeExperiment && !activeIsPending ? <div className="analysis-detail-toggle" role="group" aria-label="Experiment detail type"><button type="button" className={detailMode === "initial" ? "active" : undefined} aria-pressed={detailMode === "initial"} onClick={() => setDetailMode("initial")}>Initial</button><button type="button" className={detailMode === "followup" ? "active" : undefined} aria-pressed={detailMode === "followup"} onClick={() => setDetailMode("followup")}>Follow-up</button></div> : null}{activeIsPending ? null : <><a className="analysis-conversation-link" href={dashboardPath(session?.user.role ?? "broker", { view: "followups", campaign_ids: activeVariant.campaigns.map((campaign) => campaign.id).sort((a, b) => a - b) })}>View all conversations</a><label className="analysis-compare-check"><input type="checkbox" checked={templateSelection.includes(activeVariant.key)} onChange={() => { const next = toggleValue(templateSelection, activeVariant.key); setTemplateSelection(next); setCompareMode("templates"); recordComparison("templates", next); }} /> Select experiment to compare</label></>}{activeExperiment ? <ExperimentDetailMenu experiment={activeExperiment} token={token} onEditFollowup={() => { setRandomLeadEditorExperimentId(null); setFollowupEditorExperimentId(activeExperiment.id); }} onAddRandomLeads={() => { setFollowupEditorExperimentId(null); setRandomLeadEditorExperimentId(activeExperiment.id); }} onUpdated={(updated) => setExperiments((rows) => rows.map((row) => row.id === updated.id ? updated : row))} onError={setErrorMessage} /> : null}</div>
           </header>
 
+          {activeIsPending && activeExperiment ? <PendingExperimentDetail experiment={activeExperiment} /> : null}
+          {activeIsPending ? null : <>
           {activeDetailMode === "initial" && activeExperiment?.goal_notes.trim() ? <section className="analysis-experiment-goal" aria-label="Experiment goal and notes">
             <span>GOAL / NOTES</span>
             <p>{activeExperiment.goal_notes}</p>
@@ -635,9 +822,11 @@ export function AnalysisView() {
             <MessageHistory kind="followup" variants={followupMessageHistory} timezone={activeExperiment.timezone} />
           </section> : null}
 
+          </>}
           {activeExperiment && followupEditorExperimentId === activeExperiment.id ? <ExperimentFollowupEditor experiment={activeExperiment} token={token} onSaved={(updated) => setExperiments((rows) => rows.map((row) => row.id === updated.id ? updated : row))} onError={setErrorMessage} onClose={() => setFollowupEditorExperimentId(null)} /> : null}
           {activeExperiment && randomLeadEditorExperimentId === activeExperiment.id ? <ExperimentRandomLeadEditor experiment={activeExperiment} token={token} onSaved={(updated) => setExperiments((rows) => rows.map((row) => row.id === updated.id ? updated : row))} onError={setErrorMessage} onClose={() => setRandomLeadEditorExperimentId(null)} /> : null}
 
+          {activeIsPending ? null : <>
           <section className="analysis-outcome-section" aria-label={activeDetailMode === "initial" ? "Initial results comparison" : "Follow-up results comparison"}>
             <header><div><span>{activeDetailMode === "initial" ? "INITIAL RESULTS" : "FOLLOW-UP RESULTS"}</span><h3>{detailChartMode === "overall" ? "Variant performance" : "Outreach and responses by area"}</h3></div><div className="analysis-chart-toggle" role="group" aria-label={`${activeDetailMode === "initial" ? "Initial" : "Follow-up"} graph comparison`}><button type="button" className={detailChartMode === "overall" ? "active" : undefined} aria-pressed={detailChartMode === "overall"} onClick={() => setDetailChartMode("overall")}>Overall</button><button type="button" className={detailChartMode === "area" ? "active" : undefined} aria-pressed={detailChartMode === "area"} onClick={() => setDetailChartMode("area")}>Area wise</button></div></header>
             {detailChartMode === "overall" ? <VariantOutcomeChart series={activeDetailMode === "initial" ? initialVariantSeries : followupVariantSeries} /> : (activeDetailMode === "initial" ? activeAreas : followupAreas).length ? <AreaGroupedBarChart areas={activeDetailMode === "initial" ? activeAreas : followupAreas} /> : <p className="analysis-empty-note">No area outcome data is available yet.</p>}
@@ -660,6 +849,7 @@ export function AnalysisView() {
               <button type="button" disabled={currentCampaignPage === campaignPages} onClick={() => setCampaignPage(currentCampaignPage + 1)}>Next</button>
             </nav> : null}
           </section> : null}
+          </>}
         </article> : null}
       </div>
 
@@ -676,6 +866,7 @@ export function AnalysisView() {
       {((compareMode === "templates" && comparedTemplates.length === 1) || (compareMode === "campaigns" && comparedCampaigns.length === 1)) ? <p className="analysis-selection-hint">Select one more {compareMode === "templates" ? "experiment" : "campaign"} to open the comparison.</p> : null}</> : <div className="analysis-filter-empty"><strong>No experiments match these filters</strong><p>Change the date range or reply result to see more experiments.</p></div>}
     </div> : null}
 
-    {!isLoading && analyzedCampaigns.length === 0 && !errorMessage ? <div className="dashboard-empty"><div>⌁</div><h3>No outreach to analyze yet</h3><p>Experiments appear here after at least one underlying campaign has outreach.</p><button type="button" className="button" onClick={() => setShowCreate(true)}>+ New experiment</button></div> : null}
+    {showOverall ? <OverallAnalysisPanel token={token} dateFrom={dateFrom} dateTo={dateTo} onClose={toggleOverall} onUnauthorized={handleUnauthorized} /> : null}
+    {!isLoading && analyzedCampaigns.length === 0 && pendingEntries.length === 0 && !errorMessage ? <div className="dashboard-empty"><div>⌁</div><h3>No outreach to analyze yet</h3><p>Experiments appear here after at least one underlying campaign has outreach.</p><button type="button" className="button" onClick={() => setShowCreate(true)}>+ New experiment</button></div> : null}
   </section>;
 }

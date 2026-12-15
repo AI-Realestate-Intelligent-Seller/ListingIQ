@@ -10,6 +10,7 @@ import type {
   CampaignSelection,
   CampaignReasonSuggestions,
   CampaignSendResult,
+  CampaignTimingAnalysis,
 } from "../types/campaigns.types";
 
 const CAMPAIGNS = "/campaigns";
@@ -35,6 +36,17 @@ export function fetchCampaignAudienceAnalysis(
   signal?: AbortSignal,
 ): Promise<CampaignAudienceDistribution[]> {
   return getJson<CampaignAudienceDistribution[]>(`${CAMPAIGNS}/analysis/audiences`, accessToken, signal);
+}
+
+export function fetchCampaignTimingAnalysis(
+  filters: { timezone: string; dateFrom: string; dateTo: string },
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<CampaignTimingAnalysis> {
+  const params = new URLSearchParams({ tz: filters.timezone });
+  if (filters.dateFrom) params.set("date_from", filters.dateFrom);
+  if (filters.dateTo) params.set("date_to", filters.dateTo);
+  return getJson<CampaignTimingAnalysis>(`${CAMPAIGNS}/analysis/timing?${params}`, accessToken, signal);
 }
 
 export function exportCampaignAnalysisReport(

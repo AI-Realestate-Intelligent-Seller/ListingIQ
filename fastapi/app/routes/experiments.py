@@ -43,7 +43,9 @@ def create_experiment(payload: ExperimentCreateRequest,
     try:
         experiment = service.create(session, current_user, payload)
         if payload.launch_now:
-            scheduler.launch_experiment(experiment.id)
+            # Claimed now, finished in the background: the response returns
+            # 'launching' so the list can show Processing right away.
+            scheduler.launch_experiment_async(experiment.id)
             session.expire_all()
             experiment = service.owned(session, current_user, experiment.id)
         return service.serialize(experiment, session)

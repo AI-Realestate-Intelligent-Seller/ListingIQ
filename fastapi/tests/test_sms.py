@@ -930,6 +930,37 @@ def test_legacy_inbound_payload_without_event_type_still_works(
     assert inbound.telnyx_id == 'legacy-inbound-1'
 
 
+def test_incoming_stop_webhook_persists_recipient_wide_suppression(
+        session, monkeypatch):
+    monkeypatch.setattr('app.routes.webhooks.notify_conversation_reply', lambda **_: None)
+    user = User(email=BROKER_EMAIL, hashed_password='unused', role='broker',
+                brokerage_id='brokerage-1', is_active=True)
+    session.add(user)
+    session.commit()
+    first = Conversation(contact=CONTACT, user_id=user.id, ai_enabled=True,
+                         handled_by='bobbie', lead_status='processing')
+    duplicate = Conversation(contact=CONTACT.replace('+1', ''), user_id=user.id,
+                             ai_enabled=True, handled_by='bobbie', lead_status='processing')
+    session.add_all([first, duplicate])
+    session.commit()
+
+    response = invoke_telnyx_webhook(session, {'data': {
+        'event_type': 'message.received',
+        'payload': {
+            'id': 'stop-webhook-1',
+            'from': {'phone_number': CONTACT},
+            'to': [{'phone_number': service.FIXED_FROM}],
+            'text': 'STOP',
+        },
+    }})
+
+    session.expire_all()
+    assert response['conversation_id'] == first.id
+    assert session.get(Conversation, first.id).dnc_alert is True
+    assert session.get(Conversation, duplicate.id).dnc_alert is True
+    assert session.query(Message).filter(Message.direction == 'outbound').count() == 0
+
+
 def test_opt_out_reply_stops_autopilot(client, make_user, auth_header, session, sent_sms):
     make_user(BROKER_EMAIL, role='broker')
     headers = auth_header(BROKER_EMAIL)
@@ -945,7 +976,9 @@ def test_opt_out_reply_stops_autopilot(client, make_user, auth_header, session, 
     assert conversation.lead_status == 'dnc'
     assert conversation.dnc_alert is True
     assert conversation.processed_at is not None
-    assert sent_sms[-1]['text'].startswith('Understood')
+    # Telnyx blocks post-STOP traffic; persist suppression without attempting
+    # an acknowledgement that would itself violate the block rule.
+    assert len(sent_sms) == 1
 
 
 def test_delete_removes_the_thread_and_its_messages(client, make_user, auth_header, session, sent_sms):

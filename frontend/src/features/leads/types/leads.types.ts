@@ -63,6 +63,8 @@ export type Lead = {
   outreach_reason: string | null;
   stage: LeadStage;
   last_activity_at: string | null;
+  /** When Telnyx last checked the number's line type. */
+  phone_lookup_at?: string | null;
   conversation_id: number | null;
   created_at: string | null;
 };

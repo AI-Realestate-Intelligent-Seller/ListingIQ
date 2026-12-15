@@ -366,6 +366,10 @@
   min-width: 145px;
   min-height: 44px;
 }
+.experiment-pick-row fieldset > div {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  max-width: 760px;
+}
 .experiment-distribution {
   margin-top: 22px;
   overflow: hidden;
@@ -786,7 +790,8 @@
   color: #765c16;
 }
 .experiment-status.running,
-.experiment-status.launching {
+.experiment-status.launching,
+.experiment-status.in_progress {
   background: #dcece5;
   color: #1d5b4b;
 }
@@ -1278,4 +1283,43 @@
     align-items: stretch;
     flex-direction: column;
   }
+}
+
+.experiment-status.processing {
+  background: #e1e8f3;
+  color: #2f5383;
+}
+.experiment-status.in_progress {
+  background: #e6f1ed;
+  color: #2a6b58;
+}
+.experiment-status.cancelled {
+  background: #ebe8e2;
+  color: #6b655d;
+}
+.experiment-drafts-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.experiment-drafts-header-actions button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--white);
+  color: var(--ink);
+  font: inherit;
+  font-size: 18px;
+  cursor: pointer;
+}
+.experiment-management { scroll-margin-top: 14px; }
+.experiment-draft-card .experiment-card-summary span { text-transform: none; }
+.experiment-draft-card > header button { font-size: 12px; }
+@media (max-width: 800px) {
+  .experiment-draft-card > header > div:last-child { display: flex; gap: 8px; }
+  .experiment-draft-card > header > div:last-child button { flex: 1 1 0; min-height: 40px; margin-left: 0; }
 }

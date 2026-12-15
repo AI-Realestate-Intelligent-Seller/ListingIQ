@@ -224,6 +224,29 @@ def test_restart_recovery_does_not_resubmit_in_flight_job(session, monkeypatch):
     assert outbound_worker.process_submission_once('test') is False
 
 
+def test_campaign_worker_persists_stop_suppression_and_never_retries_40300(
+        session, monkeypatch):
+    job = _bare_job(session, 'stop-block')
+    monkeypatch.setattr(outbound_worker, '_prepare_message', _mock_prepare)
+    monkeypatch.setattr(outbound_worker, 'finalize_campaign_if_complete', lambda _id: False)
+    monkeypatch.setattr(
+        outbound_worker.sms_service, 'send_sms',
+        lambda _payload: (_ for _ in ()).throw(SmsDeliveryError(
+            'Blocked due to STOP', provider_code='40300', http_status=403,
+            category='recipient_opted_out', suppress_recipient=True,
+        )),
+    )
+
+    assert outbound_worker.process_submission_once('test') is True
+    session.expire_all()
+    job = session.get(OutboundSmsJob, job.id)
+    lead = session.get(Lead, job.lead_id)
+    assert job.status == 'failed' and job.attempts == 1
+    assert job.error_code == '40300' and job.error_http_status == 403
+    assert lead.dnc is True
+    assert outbound_worker.process_submission_once('test') is False
+
+
 def test_worker_preserves_message_attribution_and_finalizes_campaign(session, monkeypatch):
     job = _bare_job(session, 'lifecycle')
     monkeypatch.setitem(sms_service.settings['telnyx'], 'mode', 'simulation')
@@ -328,6 +351,26 @@ def test_live_429_is_explicitly_retryable(monkeypatch):
     assert raised.value.retryable is True
     assert raised.value.ambiguous is False
     assert raised.value.retry_after == 2
+
+
+def test_live_telnyx_stop_block_preserves_structured_terminal_error(monkeypatch):
+    response = SimpleNamespace(
+        ok=False, status_code=403, headers={},
+        json=lambda: {'errors': [{'code': '40300', 'detail': 'Blocked due to STOP'}]},
+        text='',
+    )
+    monkeypatch.setitem(sms_service.settings['telnyx'], 'mode', 'telnyx')
+    monkeypatch.setitem(sms_service.settings['telnyx'], 'api_key', 'test-only')
+    monkeypatch.setattr(rate_limit, 'acquire_submission_slot', lambda: None)
+    monkeypatch.setattr(sms_service.requests, 'post', lambda *args, **kwargs: response)
+
+    with pytest.raises(SmsDeliveryError) as raised:
+        sms_service.send_sms({'to': '+12000000000', 'text': 'mock'})
+    assert raised.value.provider_code == '40300'
+    assert raised.value.http_status == 403
+    assert raised.value.category == 'recipient_opted_out'
+    assert raised.value.suppress_recipient is True
+    assert raised.value.retryable is False
 
 
 def test_live_timeout_is_ambiguous_and_not_retryable(monkeypatch):

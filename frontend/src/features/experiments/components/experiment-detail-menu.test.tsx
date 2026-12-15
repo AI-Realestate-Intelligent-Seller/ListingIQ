@@ -55,7 +55,7 @@ describe("ExperimentDetailMenu outreach overlay", () => {
       token="token"
       onEditFollowup={vi.fn()}
       onAddRandomLeads={vi.fn()}
-      onRenamed={vi.fn()}
+      onUpdated={vi.fn()}
       onError={vi.fn()}
     />);
 

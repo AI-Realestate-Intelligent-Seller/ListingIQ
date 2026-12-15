@@ -60,6 +60,35 @@ export type CampaignAudienceDistribution = {
   }[];
 };
 
+/** One weekday or week-of-month bucket of delivered campaign messages. */
+export type CampaignTimingBucket = {
+  key: number;
+  label: string;
+  detail: string;
+  sent: number;
+  initial: number;
+  followup: number;
+  /** Sends in this bucket that drew a reply. */
+  replied: number;
+  positive: number;
+  /** Replies that arrived during this bucket, whichever day they answered. */
+  replies_received: number;
+  reply_rate: number | null;
+  positive_rate: number | null;
+};
+
+export type CampaignTimingSummary = {
+  totals: Omit<CampaignTimingBucket, "key" | "label" | "detail">;
+  weekdays: CampaignTimingBucket[];
+  weeks_of_month: CampaignTimingBucket[];
+};
+
+/** Top level covers every message; `by_kind` splits first outreach from follow-ups. */
+export type CampaignTimingAnalysis = CampaignTimingSummary & {
+  timezone: string;
+  by_kind: { initial: CampaignTimingSummary; followup: CampaignTimingSummary };
+};
+
 /** One recipient of a draft, with the message they would actually receive. */
 export type CampaignRecipient = {
   lead_id: number;

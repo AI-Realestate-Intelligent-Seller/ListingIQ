@@ -15,6 +15,7 @@ const updateExperimentFollowup = vi.fn();
 const previewExperimentFollowup = vi.fn();
 const addExperimentRandomLeads = vi.fn();
 const renameExperiment = vi.fn();
+const cancelExperiment = vi.fn();
 const scrollIntoView = vi.fn();
 const { router, navigation } = vi.hoisted(() => ({ router: { push: vi.fn(), replace: vi.fn() }, navigation: { pathname: "/dashboard/broker/analysis" } }));
 
@@ -46,6 +47,7 @@ vi.mock("@/features/experiments/api/experiments-api", () => ({
   previewExperimentFollowup: (...args: unknown[]) => previewExperimentFollowup(...args),
   addExperimentRandomLeads: (...args: unknown[]) => addExperimentRandomLeads(...args),
   renameExperiment: (...args: unknown[]) => renameExperiment(...args),
+  cancelExperiment: (...args: unknown[]) => cancelExperiment(...args),
 }));
 
 function campaign(id: number, template: string, name: string): Campaign {
@@ -66,6 +68,17 @@ function experiment(id: number, name: string, campaigns: Campaign[]): Experiment
     campaign_ids: campaigns.map((item) => item.id), total_leads: campaigns.reduce((sum, item) => sum + item.recipients, 0), outreach_conversations: 0, outreach_complete: false, expected_max_cost: 0,
     error: "", launched_at: "2026-11-10T14:00:00Z", cancelled_at: null, created_at: "2026-11-09T14:00:00Z",
   };
+}
+
+/** Opens a filter calendar, steps to the month, and picks the day (month is 0-based). */
+function pickDate(label: string, year: number, month: number, day: number) {
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${label}:`) }));
+  const calendar = screen.getByRole("dialog");
+  const target = new Date(year, month, 1).toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  for (let step = 0; step < 240 && !within(calendar).queryByText(target); step += 1) {
+    fireEvent.click(within(calendar).getByRole("button", { name: new Date(year, month, 1) < new Date() ? "Previous month" : "Next month" }));
+  }
+  fireEvent.click(within(calendar).getByRole("button", { name: new RegExp(new Date(year, month, day).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" })) }));
 }
 
 describe("AnalysisView", () => {
@@ -107,8 +120,8 @@ describe("AnalysisView", () => {
   it("downloads campaign reports with the active filters", async () => {
     render(<AnalysisView />);
     await screen.findByText("Experiments", { selector: ".analysis-summary span" });
-    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-11-01" } });
-    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-30" } });
+    pickDate("From", 2026, 10, 1);
+    pickDate("To", 2026, 10, 30);
     fireEvent.click(screen.getByRole("button", { name: "CSV" }));
 
     await waitFor(() => expect(exportCampaignAnalysisReport).toHaveBeenCalledWith({
@@ -121,7 +134,7 @@ describe("AnalysisView", () => {
 
     expect(await screen.findByText("Experiments", { selector: ".analysis-summary span" })).toBeTruthy();
     expect(screen.getByText("2", { selector: ".analysis-summary strong" })).toBeTruthy();
-    const outreachCard = screen.getByText("Leads outreached").closest("article");
+    const outreachCard = screen.getByText("Leads outreached").closest("button");
     expect(within(outreachCard as HTMLElement).getByText("54")).toBeTruthy();
     expect(screen.queryByText("Unsent template")).toBeNull();
     expect(screen.queryByText("Zero outreach")).toBeNull();
@@ -163,9 +176,20 @@ describe("AnalysisView", () => {
 
     render(<AnalysisView />);
 
-    const overview = await screen.findByRole("region", { name: "Follow-up analytics overview" });
-    expect(within(overview).getByText("10")).toBeTruthy();
-    expect(screen.queryByText("Follow-up performance")).toBeNull();
+    await screen.findByRole("region", { name: "Performance overview" });
+    expect(screen.getByLabelText("Analysis totals")).toBeTruthy();
+    expect(screen.queryByLabelText("Follow-up analytics overview")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Follow-up performance" }));
+    const overview = screen.getByLabelText("Follow-up analytics overview");
+    expect(within(overview).getByText("Experiments with follow-ups").nextSibling?.textContent).toBe("1");
+    expect(within(overview).getByText("Total campaigns").nextSibling?.textContent).toBe("2");
+    expect(within(overview).getByText("Leads follow-up sent").nextSibling?.textContent).toBe("10");
+    expect(within(overview).getByText("4 replied · 2 pending")).toBeTruthy();
+    expect(within(overview).getByText("Positive responses").nextSibling?.textContent).toBe("3");
+    expect(within(overview).getByText("40.0% follow-up reply rate")).toBeTruthy();
+    expect(screen.queryByLabelText("Analysis totals")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "First outreach" }));
+    expect(screen.queryByRole("heading", { name: "Follow-up performance" })).toBeNull();
     expect(screen.getByRole("region", { name: "Initial results comparison" })).toBeTruthy();
     const initialHistory = screen.getByRole("region", { name: "Initial message history" });
     expect(within(initialHistory).getAllByText("Initial outreach")).toHaveLength(2);
@@ -374,5 +398,96 @@ describe("AnalysisView", () => {
     expect(screen.getByText("Experiment #1 · 2 campaign runs · 2 message variants")).toBeTruthy();
     expect(screen.getByRole("link", { name: "View all conversations" }).getAttribute("href")).toBe("/dashboard/broker/followups?campaign_ids=1%2C2");
     await waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" }));
+  });
+
+  it("lists launched experiments without outreach yet, with their status and a status detail card", async () => {
+    const scheduled: Experiment = { ...experiment(5, "Spring scheduled test", []), status: "scheduled", scheduled_at: "2026-12-20T15:00:00Z", launched_at: null, total_leads: 40, expected_max_cost: 1.56, goal_notes: "Learn which opener earns replies.", variants: [{ label: "Variant A", message_template: "Hi {{first_name}}, spring is here.", campaign_id: 50, lead_count: 20, followup_enabled: true, followup_template: "Just checking in.", followup_delay_hours: 48, color_index: 0 }] };
+    const failed: Experiment = { ...experiment(6, "Broken launch", []), status: "failed", launched_at: null, error: "Variant A has no eligible leads remaining." };
+    listExperiments.mockResolvedValue([
+      ...(await listExperiments()),
+      scheduled,
+      failed,
+      { ...experiment(7, "Cancelled one", []), status: "cancelled" },
+    ]);
+    navigation.pathname = "/dashboard/broker/analysis/experiments/5";
+    render(<AnalysisView />);
+
+    expect(await screen.findByRole("heading", { name: "Spring scheduled test" })).toBeTruthy();
+    const list = screen.getByRole("complementary", { name: "Experiments" });
+    expect(within(list).getByRole("button", { name: /Spring scheduled test/ }).textContent).toContain("Scheduled");
+    expect(within(list).getByRole("button", { name: /Broken launch/ }).textContent).toContain("Failed");
+    expect(within(list).getByRole("button", { name: /Direct vs conversational/ }).textContent).toContain("In progress");
+    expect(within(list).queryByRole("button", { name: /Cancelled one/ })).toBeNull();
+
+    const status = screen.getByRole("region", { name: "Experiment status" });
+    expect(status.textContent).toContain("Leads are reserved");
+    expect(screen.getByText("Learn which opener earns replies.")).toBeTruthy();
+    expect(screen.getByText("After 48 hours without a reply: Just checking in.")).toBeTruthy();
+    expect(screen.getByText("$1.56")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "View all conversations" })).toBeNull();
+    expect(screen.queryByLabelText("Initial results comparison")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Status All statuses" }));
+    fireEvent.click(screen.getByRole("option", { name: "Failed" }));
+    expect(screen.queryByRole("listbox", { name: "Status" })).toBeNull();
+    expect(within(list).getByRole("button", { name: /Broken launch/ })).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: /Direct vs conversational/ })).toBeNull();
+  });
+
+  it("cancels a scheduled experiment from the three-dot menu", async () => {
+    const scheduled: Experiment = { ...experiment(5, "Spring scheduled test", []), status: "scheduled", launched_at: null };
+    listExperiments.mockResolvedValue([scheduled]);
+    cancelExperiment.mockResolvedValue({ ...scheduled, status: "cancelled", cancelled_at: "2026-12-15T10:00:00Z" });
+    render(<AnalysisView />);
+
+    expect(await screen.findByRole("heading", { name: "Spring scheduled test" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Experiment actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Status details" }));
+    expect(within(screen.getByRole("dialog", { name: "Spring scheduled test" })).getByText("Not yet")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close status details" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Experiment actions" }));
+    expect(screen.queryByRole("menuitem", { name: "Outreach details" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Cancel experiment" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel experiment" }));
+    await waitFor(() => expect(cancelExperiment).toHaveBeenCalledWith(5, "token"));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Spring scheduled test" })).toBeNull());
+  });
+
+  it("opens drafts from their own header button", async () => {
+    render(<AnalysisView />);
+    await screen.findByText("Experiments", { selector: ".analysis-summary span" });
+    fireEvent.click(screen.getByRole("button", { name: /^Drafts/ }));
+    expect(router.push).toHaveBeenCalledWith("/dashboard/broker/analysis/drafted", { scroll: false });
+  });
+
+  it("filters and scrolls to the experiments a performance card counts", async () => {
+    const rows = [campaign(1, "Hi", "Followed · Variant A"), { ...campaign(2, "Hello", "Plain · Variant A"), positive_replies: 0 }];
+    const followed = experiment(1, "Followed experiment", [rows[0]]);
+    followed.variants[0] = { ...followed.variants[0], followup_enabled: true, followup_template: "Checking in", followup_analytics: { sent: 5, replied: 1, positive: 0, pending: 0, reply_rate: .2 } };
+    listCampaignsWithProgress.mockResolvedValue(rows);
+    listExperiments.mockResolvedValue([followed, experiment(2, "Plain experiment", [rows[1]])]);
+    render(<AnalysisView />);
+    const list = await screen.findByRole("complementary", { name: "Experiments" });
+    expect(within(list).getAllByRole("button", { name: /experiment/ })).toHaveLength(2);
+
+    fireEvent.click(screen.getByText("Positive responses").closest("button") as HTMLElement);
+    expect(within(list).getByRole("button", { name: /Followed experiment/ })).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: /Plain experiment/ })).toBeNull();
+    expect(within(list).getByText("Experiments with positive responses")).toBeTruthy();
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("button", { name: "Show all experiments" }));
+    expect(within(list).getByRole("button", { name: /Plain experiment/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Follow-up performance" }));
+    fireEvent.click(screen.getByText("Experiments with follow-ups", { selector: ".analysis-summary span" }).closest("button") as HTMLElement);
+    expect(within(list).getByRole("button", { name: /Followed experiment/ })).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: /Plain experiment/ })).toBeNull();
+    // The detail card opens on its follow-up view to match the card.
+    expect(screen.getByRole("button", { name: "Follow-up", pressed: true })).toBeTruthy();
+
+    fireEvent.click(screen.getByText("Positive responses", { selector: ".analysis-summary span" }).closest("button") as HTMLElement);
+    expect(within(list).getByText("No experiments match this view.")).toBeTruthy();
   });
 });

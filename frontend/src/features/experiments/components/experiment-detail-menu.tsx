@@ -2,15 +2,17 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { getExperiment, renameExperiment } from "../api/experiments-api";
+import { cancelExperiment, getExperiment, renameExperiment } from "../api/experiments-api";
+import { EXPERIMENT_STAGE_LABELS, experimentStage, experimentStageDescription, formatInTimeZone } from "../lib/experiment-status";
 import type { Experiment } from "../types/experiments.types";
 
-export function ExperimentDetailMenu({ experiment, token, onEditFollowup, onAddRandomLeads, onRenamed, onError }: {
+export function ExperimentDetailMenu({ experiment, token, onEditFollowup, onAddRandomLeads, onUpdated, onError }: {
   experiment: Experiment;
   token: string;
   onEditFollowup: () => void;
   onAddRandomLeads: () => void;
-  onRenamed: (updated: Experiment) => void;
+  /** Receives the experiment after a rename or cancellation. */
+  onUpdated: (updated: Experiment) => void;
   onError: (message: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -21,6 +23,9 @@ export function ExperimentDetailMenu({ experiment, token, onEditFollowup, onAddR
   const [outreachDetail, setOutreachDetail] = useState<Experiment | null>(null);
   const [outreachLoading, setOutreachLoading] = useState(false);
   const [outreachError, setOutreachError] = useState("");
+  const [statusOpen, setStatusOpen] = useState(false);
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -40,13 +45,26 @@ export function ExperimentDetailMenu({ experiment, token, onEditFollowup, onAddR
   }, [open]);
 
   useEffect(() => {
-    if (!outreachOpen) return;
+    if (!outreachOpen && !statusOpen) return;
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOutreachOpen(false);
+      if (event.key === "Escape") { setOutreachOpen(false); setStatusOpen(false); }
     };
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
-  }, [outreachOpen]);
+  }, [outreachOpen, statusOpen]);
+
+  async function confirmCancel() {
+    setCancelling(true);
+    onError("");
+    try {
+      onUpdated(await cancelExperiment(experiment.id, token));
+      setConfirmingCancel(false);
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not cancel the experiment.");
+    } finally {
+      setCancelling(false);
+    }
+  }
 
   async function openOutreachDetail() {
     setOpen(false);
@@ -68,7 +86,7 @@ export function ExperimentDetailMenu({ experiment, token, onEditFollowup, onAddR
     onError("");
     try {
       const updated = await renameExperiment(experiment.id, name.trim(), token);
-      onRenamed(updated);
+      onUpdated(updated);
       setRenaming(false);
     } catch (cause) {
       onError(cause instanceof Error ? cause.message : "Could not rename the experiment.");
@@ -81,10 +99,12 @@ export function ExperimentDetailMenu({ experiment, token, onEditFollowup, onAddR
     <div className="analysis-experiment-menu" ref={menuRef}>
       <button type="button" className="analysis-experiment-menu-trigger" aria-label="Experiment actions" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((value) => !value)}>•••</button>
       {open ? <div className="analysis-experiment-menu-options" role="menu">
-        <button type="button" role="menuitem" onClick={() => void openOutreachDetail()}>Outreach details</button>
+        <button type="button" role="menuitem" onClick={() => { setOpen(false); setStatusOpen(true); }}>Status details</button>
+        {experiment.status !== "scheduled" ? <button type="button" role="menuitem" onClick={() => void openOutreachDetail()}>Outreach details</button> : null}
         {experiment.status === "running" ? <button type="button" role="menuitem" onClick={() => { setOpen(false); onEditFollowup(); }}>Edit follow-up details</button> : null}
         {experiment.status === "running" ? <button type="button" role="menuitem" onClick={() => { setOpen(false); onAddRandomLeads(); }}>Add random leads</button> : null}
         <button type="button" role="menuitem" onClick={() => { setName(experiment.name); setOpen(false); setRenaming(true); }}>Rename experiment</button>
+        {experiment.status === "scheduled" ? <button type="button" role="menuitem" className="danger" onClick={() => { setOpen(false); setConfirmingCancel(true); }}>Cancel experiment</button> : null}
       </div> : null}
     </div>
     {renaming ? <div className="analysis-rename-backdrop" role="presentation">
@@ -93,6 +113,18 @@ export function ExperimentDetailMenu({ experiment, token, onEditFollowup, onAddR
         <label><span>Experiment name</span><input autoFocus maxLength={200} value={name} onChange={(event) => setName(event.target.value)} /></label>
         <footer><button type="button" onClick={() => setRenaming(false)}>Cancel</button><button type="submit" className="button" disabled={saving || !name.trim()}>{saving ? "Saving…" : "Save name"}</button></footer>
       </form>
+    </div> : null}
+    {confirmingCancel ? <div className="analysis-rename-backdrop" role="presentation">
+      <form className="analysis-rename-dialog" role="dialog" aria-modal="true" aria-labelledby="analysis-cancel-title" onSubmit={(event) => { event.preventDefault(); void confirmCancel(); }}>
+        <div><span>EXPERIMENT</span><h3 id="analysis-cancel-title">Cancel this experiment?</h3><p>{experiment.name} will not launch on {formatInTimeZone(experiment.scheduled_at, experiment.timezone)}. Its reserved leads are released.</p></div>
+        <footer><button type="button" onClick={() => setConfirmingCancel(false)}>Keep scheduled</button><button type="submit" className="button danger" disabled={cancelling}>{cancelling ? "Cancelling…" : "Cancel experiment"}</button></footer>
+      </form>
+    </div> : null}
+    {statusOpen ? <div className="analysis-outreach-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setStatusOpen(false); }}>
+      <section className="analysis-outreach-dialog analysis-status-dialog" role="dialog" aria-modal="true" aria-labelledby="analysis-status-title">
+        <header><div><span>STATUS DETAILS</span><h3 id="analysis-status-title">{experiment.name}</h3><p>Where this experiment is in its launch and outreach lifecycle.</p></div><button type="button" aria-label="Close status details" onClick={() => setStatusOpen(false)}>×</button></header>
+        <StatusDetail experiment={experiment} />
+      </section>
     </div> : null}
     {outreachOpen ? <div className="analysis-outreach-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOutreachOpen(false); }}>
       <section className="analysis-outreach-dialog" role="dialog" aria-modal="true" aria-labelledby="analysis-outreach-title">
@@ -103,6 +135,27 @@ export function ExperimentDetailMenu({ experiment, token, onEditFollowup, onAddR
       </section>
     </div> : null}
   </>;
+}
+
+function StatusDetail({ experiment }: { experiment: Experiment }) {
+  const stage = experimentStage(experiment);
+  const rows: [string, string][] = [
+    ["Status", EXPERIMENT_STAGE_LABELS[stage]],
+    ["Scheduled for", formatInTimeZone(experiment.scheduled_at, experiment.timezone)],
+    ["Launched", experiment.launched_at ? formatInTimeZone(experiment.launched_at, experiment.timezone) : "Not yet"],
+    ["Time zone", experiment.timezone],
+    ["Opening outreach", experiment.status === "running" ? (experiment.outreach_complete ? "Finished sending" : "Still sending") : "Not started"],
+    ["Groups", String(experiment.variants.length || experiment.campaign_ids.length)],
+    ["Leads selected", experiment.total_leads.toLocaleString()],
+    ["Conversations", experiment.outreach_conversations.toLocaleString()],
+    ["Expected maximum cost", `$${experiment.expected_max_cost.toFixed(2)}`],
+    ["Created", formatInTimeZone(experiment.created_at, experiment.timezone)],
+  ];
+  if (experiment.cancelled_at) rows.push(["Cancelled", formatInTimeZone(experiment.cancelled_at, experiment.timezone)]);
+  return <div className="analysis-outreach-content">
+    <p className={`analysis-status-callout ${stage}`}><span className={`experiment-status ${stage}`}>{EXPERIMENT_STAGE_LABELS[stage]}</span>{experimentStageDescription(experiment)}</p>
+    <dl className="analysis-status-facts">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+  </div>;
 }
 
 function OutreachDetail({ experiment }: { experiment: Experiment }) {

@@ -53,7 +53,7 @@ _REASON_SIGNAL_UNSET = object()
 NON_DELIVERED_STATUSES = (
     'failed', 'gw_timeout', 'dlr_timeout', 'delivery_failed',
     'sending_failed', 'delivery_unconfirmed', 'rejected', 'undelivered',
-    'submission_queued', 'submission_retry',
+    'submitting', 'submission_queued', 'submission_retry',
 )
 
 
@@ -1567,7 +1567,7 @@ def _prepare_conversation(session: Session, user: User, campaign: Campaign,
     conversation.ai_enabled = not opted_out
     conversation.recipient_ai_enabled = False
     conversation.handled_by = 'broker' if opted_out else 'bobbie'
-    conversation.lead_status = 'processing'
+    conversation.lead_status = 'dnc' if opted_out else 'processing'
     conversation.queue_status = 'idle'
     conversation.processed_at = None
     session.add(conversation)

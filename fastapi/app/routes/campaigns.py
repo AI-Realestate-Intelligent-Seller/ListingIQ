@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from ..db import SessionLocal
 from ..leads import campaign as campaign_service
+from ..leads import timing_analysis
 from ..logger import get_logger
 from ..models import Campaign, Experiment, User
 from ..reports import exporter as report_exporter
@@ -103,6 +104,27 @@ def campaign_audience_analysis(current_user: User = Depends(get_current_user),
         cache.DASHBOARD_TABLES,
         {'user': current_user.id, 'role': current_user.role},
         lambda: campaign_service.audience_distributions(session, current_user),
+    )
+
+
+@router.get('/analysis/timing')
+def campaign_timing_analysis(
+    tz: str = Query('UTC', max_length=64),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Outreach volume and reply performance by send weekday and week of month."""
+    _require_access(current_user)
+    zone = timing_analysis.resolve_timezone(tz).key
+    return cache.get_or_load(
+        'campaign-timing-analysis-v2',
+        cache.DASHBOARD_TABLES,
+        {'user': current_user.id, 'role': current_user.role, 'tz': zone,
+         'from': date_from.isoformat() if date_from else None,
+         'to': date_to.isoformat() if date_to else None},
+        lambda: timing_analysis.timing_patterns(session, current_user, zone, date_from, date_to),
     )
 
 

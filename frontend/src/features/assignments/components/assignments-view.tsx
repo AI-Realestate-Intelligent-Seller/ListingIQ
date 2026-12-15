@@ -8,11 +8,7 @@ import { readAuthSession } from "@/features/auth/lib/auth-storage";
 import { assignLead, listAssignmentsWithProgress, roundRobinAssignments } from "../api/assignments-api";
 import type { AssignmentLead, AssignmentsResponse } from "../types/assignments.types";
 import { NotificationBell } from "@/features/dashboard/components/notification-bell";
-
-function activity(value: string | null): string {
-  if (!value) return "—";
-  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(new Date(value));
-}
+import { leadActivity } from "@/features/leads/lib/lead-activity";
 
 export function AssignmentsView() {
   const [data, setData] = useState<AssignmentsResponse>({ leads: [], agents: [] });
@@ -137,7 +133,7 @@ export function AssignmentsView() {
               <td><span className="leads-signals">{lead.signals.length ? lead.signals.map((signal) => <span key={signal.key} className="leads-signal">{signal.label}</span>) : <span className="leads-none">—</span>}</span></td>
               <td className="leads-numeric"><span className="leads-score">{lead.score}</span></td>
               <td><span className="leads-stage campaign">Replied</span></td>
-              <td className="leads-activity">{activity(lead.last_activity_at)}</td>
+              <td className="leads-activity">{(() => { const activity = leadActivity(lead, "date"); return <span title={activity.title}>{activity.label}</span>; })()}</td>
               <td>{lead.phone ? <a href={`tel:${lead.phone}`}>{lead.phone}</a> : "—"}</td>
               <td><button
                 type="button"

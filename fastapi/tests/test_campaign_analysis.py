@@ -748,6 +748,9 @@ def test_send_now_is_not_runnable_until_all_variants_are_ready(
 
     monkeypatch.setattr(campaign_service, 'create_draft', create_draft_while_scheduler_ticks)
     monkeypatch.setattr(campaign_service, 'send', fake_send)
+    background = []
+    monkeypatch.setattr(experiment_scheduler, '_start_background',
+                        lambda target, *args: background.append((target, args)))
 
     response = client.post(
         '/api/v1/experiments', headers=auth_header(owner.email), json={
@@ -771,9 +774,100 @@ def test_send_now_is_not_runnable_until_all_variants_are_ready(
     assert response.status_code == 200, response.text
     assert statuses_during_build == ['building']
     assert scheduler_results == [0]
-    assert response.json()['status'] == 'running'
+    # Send now answers while the launch is still processing in the background.
+    assert response.json()['status'] == 'launching'
+    assert response.json()['launched_at'] is not None
+    assert sent == []
+    assert len(background) == 1
+    target, args = background[0]
+    assert target(*args) is True
     assert len(sent) == 2
+    session.expire_all()
     experiment = session.query(Experiment).filter(
         Experiment.name == 'Send now build race',
     ).one()
+    assert experiment.status == 'running'
     assert experiment.error is None
+
+
+def _launching_experiment(session, owner, name, launched_at, campaign_statuses):
+    experiment = Experiment(
+        user_id=owner.id, name=name, test_dimension='tone',
+        winner_metric='reply_rate', allocation_mode='balanced', timezone='UTC',
+        scheduled_at=datetime.utcnow() - timedelta(hours=1), status='launching',
+        launched_at=launched_at,
+    )
+    session.add(experiment)
+    session.flush()
+    campaigns = [
+        Campaign(user_id=owner.id, name=f'{name} {index}', message_template='Hello',
+                 status=status, experiment_id=experiment.id,
+                 experiment_variant=chr(65 + index))
+        for index, status in enumerate(campaign_statuses)
+    ]
+    session.add_all(campaigns)
+    session.commit()
+    return experiment, campaigns
+
+
+def test_recovery_resumes_an_interrupted_launch_without_resending(
+        session, make_user, monkeypatch):
+    owner = make_user('launch-recovery@example.com', role='broker')
+    now = datetime.utcnow()
+    experiment, campaigns = _launching_experiment(
+        session, owner, 'Interrupted launch', now - timedelta(minutes=30),
+        ['sending', 'draft'],
+    )
+    sent = []
+
+    def fake_send(db_session, user, campaign):
+        sent.append(campaign.id)
+        campaign.status = 'sending'
+        db_session.commit()
+        return {}
+
+    monkeypatch.setattr(campaign_service, 'send', fake_send)
+
+    assert experiment_scheduler.recover_stale_launches(now) == 1
+    assert sent == [campaigns[1].id]
+    session.expire_all()
+    row = session.get(Experiment, experiment.id)
+    assert row.status == 'running'
+    assert row.error is None
+
+
+def test_recovery_leaves_a_launch_that_is_still_in_progress(
+        session, make_user, monkeypatch):
+    owner = make_user('launch-recent@example.com', role='broker')
+    now = datetime.utcnow()
+    experiment, _campaigns = _launching_experiment(
+        session, owner, 'Recent launch', now - timedelta(minutes=1), ['draft'],
+    )
+    monkeypatch.setattr(campaign_service, 'send',
+                        lambda *args: (_ for _ in ()).throw(AssertionError('sent')))
+
+    assert experiment_scheduler.recover_stale_launches(now) == 0
+    session.expire_all()
+    assert session.get(Experiment, experiment.id).status == 'launching'
+
+
+def test_recovery_marks_an_unresumable_launch_failed(
+        session, make_user, monkeypatch):
+    owner = make_user('launch-unresumable@example.com', role='broker')
+    now = datetime.utcnow()
+    experiment, _campaigns = _launching_experiment(
+        session, owner, 'Broken launch', now - timedelta(minutes=30), ['draft'],
+    )
+
+    def failing_send(*_args):
+        raise ValueError('This draft has no recipients. Add leads or discard it.')
+
+    monkeypatch.setattr(campaign_service, 'send', failing_send)
+
+    assert experiment_scheduler.recover_stale_launches(now) == 0
+    session.expire_all()
+    row = session.get(Experiment, experiment.id)
+    assert row.status == 'failed'
+    assert row.launched_at is None
+    assert row.error.startswith('The launch was interrupted and could not be resumed:')
+    assert 'no recipients' in row.error

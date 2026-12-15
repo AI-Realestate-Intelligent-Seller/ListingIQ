@@ -14,7 +14,9 @@ from ..logger import get_logger, log_event
 from ..models import Campaign, Conversation, InboundSmsEvent, Lead, LeadEvent, Message, User
 from ..reminder.notification import notify_conversation_reply
 from ..sms import service
+from ..sms.delivery_errors import classify_sms_failure
 from ..sms.followup_scheduler import cancel_followup_cadence
+from ..sms.suppression import suppress_recipient
 from ..sms.webhook_security import (
     InvalidSignatureError,
     verification_enabled,
@@ -210,6 +212,9 @@ def _handle_delivery_callback(db: Session, event_type: str, payload_data: dict) 
             message.failure_code = failure_code
             message.failure_reason = failure_reason
             failure_details_updated = True
+        classification = classify_sms_failure(provider_code=failure_code)
+        if classification.suppress_recipient:
+            suppress_recipient(db, message.to_number or '')
 
     if updated or failure_details_updated:
         db.add(message)

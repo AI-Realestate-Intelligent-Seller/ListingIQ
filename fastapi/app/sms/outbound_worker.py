@@ -24,6 +24,7 @@ from ..models import Campaign, Conversation, Lead, Message, OutboundSmsJob, User
 from ..leads import campaign as campaign_service
 from . import number_lookup
 from . import service as sms_service
+from .suppression import recipient_is_suppressed, suppress_recipient
 
 logger = logging.getLogger(__name__)
 SMS_WORKER_COUNT = 10
@@ -212,6 +213,8 @@ def _opt_out_reason(session, job: OutboundSmsJob) -> str | None:
     session.refresh(lead)
     if lead.dnc:
         return 'On the do-not-contact list.'
+    if recipient_is_suppressed(session, job.to_number):
+        return 'Owner opted out (STOP); on the do-not-contact list.'
     contacts = {value for value in (lead.phone, job.to_number) if value}
     opted_out = (session.query(Conversation.id)
                  .filter(Conversation.contact.in_(contacts),
@@ -298,6 +301,8 @@ def process_submission_once(worker_id: str) -> bool:
         )
         job = session.get(OutboundSmsJob, job.id)
         job.status = 'accepted'
+        job.error_code = None
+        job.error_http_status = None
         job.claimed_at = None
         job.worker_id = None
         session.commit()
@@ -320,6 +325,10 @@ def process_submission_once(worker_id: str) -> bool:
             return True
         job = session.get(OutboundSmsJob, job.id)
         message = session.get(Message, job.message_id) if job and job.message_id else None
+        if error.suppress_recipient:
+            suppress_recipient(session, job.to_number)
+            job = session.get(OutboundSmsJob, job.id)
+            message = session.get(Message, job.message_id) if job and job.message_id else None
         if error.ambiguous:
             job.status = 'uncertain'
             if message:
@@ -336,10 +345,14 @@ def process_submission_once(worker_id: str) -> bool:
             if message:
                 message.status = 'sending_failed'
         job.last_error = str(error)[:2000]
+        job.error_code = error.provider_code
+        job.error_http_status = error.http_status
         job.claimed_at = None
         job.worker_id = None
         if message:
             message.failure_reason = job.last_error
+            message.failure_code = error.provider_code
+            message.provider_http_status = error.http_status
         session.commit()
     except Exception as error:  # explicit local failures are safe to retry
         session.rollback()

@@ -1,14 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Toast, type ToastTone } from "@/components/toast/toast";
 import { fetchLeadPool } from "@/features/leads/api/leads-api";
 import type { Lead, LeadPoolResponse } from "@/features/leads/types/leads.types";
-import type { Campaign } from "@/features/campaigns/types/campaigns.types";
 
-import { cancelExperiment, createExperiment, listExperiments } from "../api/experiments-api";
+import { createExperiment, listExperiments } from "../api/experiments-api";
 import type { Experiment, ExperimentCreateInput, ExperimentDimension } from "../types/experiments.types";
+
+type PickMode = "first" | "last" | "random";
 
 type VariantDraft = {
   id: string;
@@ -33,6 +34,8 @@ type SavedExperimentDraft = {
   signal: string;
   leadCount: string;
   allocation: "balanced" | "random";
+  /** Which slice of the filtered Lead Pool is taken; older drafts default to "first". */
+  pick?: PickMode;
   schedule: string;
   timezone: string;
 };
@@ -40,18 +43,25 @@ type SavedExperimentDraft = {
 type Props = {
   token: string;
   open: boolean;
-  campaigns?: Campaign[];
-  dateFrom?: string;
-  dateTo?: string;
-  outcomeFilter?: "all" | "positive" | "replied" | "no_reply";
-  routeSection?: "drafted" | "launched";
+  /** The drafts panel is shown only on the drafted route. */
+  routeSection?: "drafted";
   routeId?: string;
-  onRouteChange?: (section: "drafted" | "launched", id?: string | number) => void;
+  onRouteChange?: (section: "drafted", id?: string) => void;
+  /** Opens a launched experiment in the Analysis list and detail card. */
   onOpenDetail?: (id: number) => void;
+  /** Receives every fresh experiment list, including background progress polls. */
+  onExperimentsChange?: (items: Experiment[]) => void;
+  onDraftCountChange?: (count: number) => void;
+  onCloseDrafts?: () => void;
   onClose: () => void;
   onUnauthorized: () => void;
 };
 const COST_PER_MESSAGE = 0.0195;
+const PICK_OPTIONS: { value: PickMode; label: string; summary: string; hint: (count: number) => string }[] = [
+  { value: "first", label: "From start", summary: "Picked from the start of the pool", hint: (count) => `First ${count.toLocaleString()} leads in the pool` },
+  { value: "last", label: "From end", summary: "Picked from the end of the pool", hint: (count) => `Last ${count.toLocaleString()} leads in the pool` },
+  { value: "random", label: "Random", summary: "Picked randomly from the pool", hint: (count) => `${count.toLocaleString()} random leads from the pool` },
+];
 const SAMPLE = { name: "Alex Morgan", first_name: "Alex", address: "123 Main Street, Austin, TX 78701", area: "Downtown", city: "Austin", state: "TX", zip_code: "78701", agent_name: "Jordan Lee", brokerage: "Example Realty" };
 const VARIABLES = ["name", "first_name", "address", "area", "city", "state", "zip_code", "agent_name", "brokerage"];
 const EMPTY_POOL: LeadPoolResponse = { leads: [], map: { mappable_count: 0, pending_count: 0, failed_count: 0 }, facets: { total: 0, signals: {}, stages: {} }, unreachable: { total: 0, stages: {} }, locations: { states: [], cities: [], zips: [] }, signal_catalog: [], stage_catalog: [] };
@@ -62,13 +72,6 @@ const DEFAULT_MESSAGES = [
   "Hi {{first_name}}, I wanted to ask whether you’d consider discussing your property at {{address}}. Is now a good time to connect?",
 ];
 const DEFAULT_FOLLOWUP = "Hi {{first_name}}, just following up about {{address}}. Would you be open to a brief conversation?";
-const STATUS_FILTER_OPTIONS = [
-  ["all", "All statuses"],
-  ["scheduled", "Scheduled"],
-  ["launching", "Launching"],
-  ["running", "Running"],
-  ["failed", "Failed"],
-] as const;
 const TIME_ZONE_GROUPS = [
   { label: "United States", options: [
     ["America/New_York", "Eastern Time"], ["America/Chicago", "Central Time"],
@@ -91,11 +94,14 @@ function variantLabel(index: number): string { return `Variant ${String.fromChar
 function newVariant(index: number): VariantDraft {
   return { id: `${Date.now()}-${index}-${Math.random()}`, label: variantLabel(index), message: DEFAULT_MESSAGES[index] ?? DEFAULT_MESSAGES[1], leads: [], followup: false, followupMessage: DEFAULT_FOLLOWUP, followupDelay: 48 };
 }
-function draftStorageKey(token: string): string {
+function userStorageKey(token: string, kind: string): string {
   try {
     const payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))) as { sub?: string; user_id?: string };
-    return `listingiq:experiment-drafts:${payload.sub ?? payload.user_id ?? "current"}`;
-  } catch { return "listingiq:experiment-drafts:current"; }
+    return `listingiq:${kind}:${payload.sub ?? payload.user_id ?? "current"}`;
+  } catch { return `listingiq:${kind}:current`; }
+}
+function draftStorageKey(token: string): string {
+  return userStorageKey(token, "experiment-drafts");
 }
 function readDrafts(token: string): SavedExperimentDraft[] {
   try {
@@ -164,9 +170,22 @@ function locationParts(lead: Lead): { area: string; zip: string } {
   const zip = lead.property_address?.match(/\b\d{5}(?:-\d{4})?\b/)?.[0]?.slice(0, 5) ?? "Unknown ZIP";
   return { area: lead.area?.trim() || "Unknown area", zip };
 }
-function distribute(leads: Lead[], count: number, mode: "balanced" | "random", groups: number): Lead[][] {
-  const selected = [...leads].slice(0, count);
-  if (mode === "random") selected.sort(() => Math.random() - .5);
+function shuffle<T>(items: T[]): T[] {
+  // Fisher-Yates: an unbiased shuffle, unlike sort(() => Math.random() - .5).
+  for (let index = items.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(Math.random() * (index + 1));
+    [items[index], items[swap]] = [items[swap], items[index]];
+  }
+  return items;
+}
+function pickFromPool(leads: Lead[], count: number, pick: PickMode): Lead[] {
+  if (pick === "last") return leads.slice(Math.max(0, leads.length - count));
+  if (pick === "random") return shuffle([...leads]).slice(0, count);
+  return leads.slice(0, count);
+}
+function distribute(leads: Lead[], count: number, pick: PickMode, mode: "balanced" | "random", groups: number): Lead[][] {
+  const selected = pickFromPool(leads, count, pick);
+  if (mode === "random") shuffle(selected);
   else selected.sort((a, b) => `${locationParts(a).area}|${locationParts(a).zip}`.localeCompare(`${locationParts(b).area}|${locationParts(b).zip}`));
   const result = Array.from({ length: groups }, () => [] as Lead[]);
   selected.forEach((lead, index) => result[index % groups].push(lead));
@@ -213,6 +232,7 @@ function ExperimentWizard({ token, initialDraft, onDone, onSave, onDiscard }: { 
   const [signal, setSignal] = useState(initialDraft?.signal ?? "");
   const [leadCount, setLeadCount] = useState(initialDraft?.leadCount ?? "100");
   const [allocation, setAllocation] = useState<"balanced" | "random">(initialDraft?.allocation ?? "balanced");
+  const [pick, setPick] = useState<PickMode>(initialDraft?.pick ?? "first");
   const [schedule, setSchedule] = useState(initialDraft?.schedule ?? localDateInput);
   const [timezone, setTimezone] = useState(() => initialDraft?.timezone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"));
   const [timeZoneOpen, setTimeZoneOpen] = useState(false);
@@ -230,7 +250,7 @@ function ExperimentWizard({ token, initialDraft, onDone, onSave, onDiscard }: { 
   }
 
   function snapshot(): SavedExperimentDraft {
-    return { id: initialDraft?.id ?? `${Date.now()}-${Math.random()}`, updatedAt: new Date().toISOString(), step, name, notes, dimension, dimensionOther, winner, variants: variants.map((variant) => ({ ...variant, leads: variant.leads.map(compactLead) })), signal, leadCount, allocation, schedule, timezone };
+    return { id: initialDraft?.id ?? `${Date.now()}-${Math.random()}`, updatedAt: new Date().toISOString(), step, name, notes, dimension, dimensionOther, winner, variants: variants.map((variant) => ({ ...variant, leads: variant.leads.map(compactLead) })), signal, leadCount, allocation, pick, schedule, timezone };
   }
 
   function validateStep(): boolean {
@@ -257,7 +277,7 @@ function ExperimentWizard({ token, initialDraft, onDone, onSave, onDiscard }: { 
       if (response.leads.length < count && !allowSmallerPool) { setError(`Only ${response.leads.length} matching leads are currently available.`); return; }
       const selectedCount = Math.min(count, response.leads.length);
       if (selectedCount !== count) setLeadCount(String(selectedCount));
-      const groups = distribute(response.leads, selectedCount, allocation, variants.length);
+      const groups = distribute(response.leads, selectedCount, pick, allocation, variants.length);
       setVariants((items) => items.map((item, index) => ({ ...item, leads: groups[index] })));
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load the lead pool."); }
     finally { setBusy(false); }
@@ -290,14 +310,14 @@ function ExperimentWizard({ token, initialDraft, onDone, onSave, onDiscard }: { 
           {variants.every((item) => item.message.trim()) ? <DifferencePreview variants={variants} /> : null}
         </section> : null}
 
-        {step === 3 ? <section className="experiment-step"><div className="experiment-step-title"><span>STEP 3</span><h3>Build comparable lead groups</h3><p>Leads are reserved now. Phone lookup and send-time processing happen only after launch.</p></div><div className="experiment-audience-controls"><label><span>Reason filter</span><select value={signal} onChange={(event) => setSignal(event.target.value)}><option value="">Any reason</option>{pool.signal_catalog.map((item) => <option value={item.key} key={item.key}>{item.label}</option>)}</select></label><label><span>Number of leads</span><input type="number" min={variants.length} max="10000" value={leadCount} onChange={(event) => setLeadCount(event.target.value)} /></label></div><div className="experiment-allocation-row"><fieldset><legend>Group split</legend><div><label className={allocation === "balanced" ? "selected" : ""}><input type="radio" checked={allocation === "balanced"} onChange={() => setAllocation("balanced")} /><span><strong>Balanced</strong><small>Match area and ZIP across groups</small></span></label><label className={allocation === "random" ? "selected" : ""}><input type="radio" checked={allocation === "random"} onChange={() => setAllocation("random")} /><span><strong>Random</strong><small>Shuffle leads evenly by count</small></span></label></div></fieldset><button className="button" type="button" disabled={busy} onClick={() => void loadAudience()}>{busy ? "Creating groups…" : variants.some((item) => item.leads.length) ? "Recreate groups" : "Create groups"}</button></div>
+        {step === 3 ? <section className="experiment-step"><div className="experiment-step-title"><span>STEP 3</span><h3>Build comparable lead groups</h3><p>Leads are reserved now. Phone lookup and send-time processing happen only after launch.</p></div><div className="experiment-audience-controls"><label><span>Reason filter</span><select value={signal} onChange={(event) => setSignal(event.target.value)}><option value="">Any reason</option>{pool.signal_catalog.map((item) => <option value={item.key} key={item.key}>{item.label}</option>)}</select></label><label><span>Number of leads</span><input type="number" min={variants.length} max="10000" value={leadCount} onChange={(event) => setLeadCount(event.target.value)} /></label></div><div className="experiment-allocation-row experiment-pick-row"><fieldset><legend>Pick from pool</legend><div>{PICK_OPTIONS.map((option) => <label key={option.value} className={pick === option.value ? "selected" : ""}><input type="radio" name="experiment-pick" checked={pick === option.value} onChange={() => setPick(option.value)} /><span><strong>{option.label}</strong><small>{option.hint(Math.max(0, Math.floor(Number(leadCount)) || 0))}</small></span></label>)}</div></fieldset></div><div className="experiment-allocation-row"><fieldset><legend>Group split</legend><div><label className={allocation === "balanced" ? "selected" : ""}><input type="radio" checked={allocation === "balanced"} onChange={() => setAllocation("balanced")} /><span><strong>Balanced</strong><small>Match area and ZIP across groups</small></span></label><label className={allocation === "random" ? "selected" : ""}><input type="radio" checked={allocation === "random"} onChange={() => setAllocation("random")} /><span><strong>Random</strong><small>Shuffle leads evenly by count</small></span></label></div></fieldset><button className="button" type="button" disabled={busy} onClick={() => void loadAudience()}>{busy ? "Creating groups…" : variants.some((item) => item.leads.length) ? "Recreate groups" : "Create groups"}</button></div>
           {totalLeads ? <section className="experiment-distribution"><header><div><span>GROUP DISTRIBUTION</span><h4>{allocation === "balanced" ? "Balanced by area and ZIP code" : "Randomly allocated"}</h4></div><small>{totalLeads.toLocaleString()} leads across {variants.length} groups</small></header><div className="experiment-distribution-table-wrap"><table className="experiment-distribution-table"><thead><tr><th scope="col" aria-label="Distribution field" />{variants.map((variant) => <th scope="col" key={`${variant.id}-heading`}><div><span>{variant.label}</span><small>{variant.leads.length} leads</small></div></th>)}</tr></thead><tbody><tr><th scope="row"><strong>Top areas</strong><small>Lead count</small></th>{variants.map((variant) => <td key={`${variant.id}-area`}><div className="distribution-cell">{distribution(variant.leads, "area").map(([label, count]) => <div key={label}><span>{label}</span><b>{count}</b></div>)}</div></td>)}</tr><tr><th scope="row"><strong>Top ZIP codes</strong><small>Lead count</small></th>{variants.map((variant) => <td key={`${variant.id}-zip`}><div className="distribution-cell">{distribution(variant.leads, "zip").map(([label, count]) => <div key={label}><span>{label}</span><b>{count}</b></div>)}</div></td>)}</tr></tbody></table></div></section> : <div className="experiment-placeholder">Choose filters and create groups to see the data distribution.</div>}
         </section> : null}
 
         {step === 4 ? <section className="experiment-step"><div className="experiment-step-title"><span>STEP 4</span><h3>Schedule launch and follow-ups</h3><p>The maximum estimate includes the initial message and every enabled follow-up.</p></div><div className="experiment-schedule"><label><span>Launch date and time</span><input type="datetime-local" value={schedule} onFocus={() => setTimeZoneOpen(false)} onChange={(event) => setSchedule(event.target.value)} /></label><div className="experiment-timezone-field"><span>Time zone</span><button type="button" className="experiment-timezone-trigger" aria-label="Time zone" aria-describedby="experiment-timezone-note" aria-haspopup="listbox" aria-expanded={timeZoneOpen} onClick={toggleTimeZoneMenu}><span>{timeZoneName(timezone)}{timeZoneOffset(timezone)}</span><i aria-hidden="true" /></button><small id="experiment-timezone-note">The launch time above is interpreted in this timezone.</small>{timeZoneOpen ? <div className="experiment-timezone-menu" role="listbox" aria-label="Choose time zone"><div className="experiment-timezone-current"><strong>Selected</strong><button type="button" role="option" aria-selected="true" className="selected" onClick={() => setTimeZoneOpen(false)}><span>{timeZoneName(timezone)}</span><small>{timeZoneOffset(timezone).replace(" · ", "")}</small><b>✓</b></button></div>{TIME_ZONE_GROUPS.map((group) => <section key={group.label}><strong>{group.label}</strong>{group.options.map(([value, label]) => <button type="button" role="option" aria-selected={timezone === value} className={timezone === value ? "selected" : ""} value={value} key={value} onClick={() => { setTimezone(value); setTimeZoneOpen(false); }}><span>{label}</span><small>{timeZoneOffset(value).replace(" · ", "")}</small>{timezone === value ? <b>✓</b> : null}</button>)}</section>)}</div> : null}</div><article><span>Expected maximum cost</span><strong>${(totalMessages * COST_PER_MESSAGE).toFixed(2)}</strong><small>{totalMessages.toLocaleString()} messages × $0.0195</small></article></div><div className="experiment-followups">{variants.map((variant, index) => <article key={variant.id}><label className="toggle"><input type="checkbox" checked={variant.followup} onChange={(event) => updateVariant(index, { followup: event.target.checked })} /><span><strong>{variant.label} follow-up</strong><small>Send only when the lead has not replied</small></span></label>{variant.followup ? <><label><span>Follow-up message</span><textarea value={variant.followupMessage} onChange={(event) => updateVariant(index, { followupMessage: event.target.value })} placeholder="Hi {{first_name}}, just following up…" /></label><div className="experiment-followup-meta"><span>{variant.followupMessage.length} characters · {words(variant.followupMessage)} words</span><label>Send after <input type="number" min="1" max="720" value={variant.followupDelay} onChange={(event) => updateVariant(index, { followupDelay: Number(event.target.value) })} /> hours</label></div></> : null}</article>)}</div>
         </section> : null}
 
-        {step === 5 ? <section className="experiment-step"><div className="experiment-step-title"><span>STEP 5</span><h3>Review before launch</h3><p>Review everything, then schedule the experiment or send it immediately.</p></div><div className="experiment-review"><article><header><span>LAUNCH & COST</span><button type="button" onClick={() => setStep(4)}>Edit</button></header><h4>Schedule for {new Date(schedule).toLocaleString()} ({timezone})</h4><p>Or choose Send now below · Maximum ${(totalMessages * COST_PER_MESSAGE).toFixed(2)}</p></article><article><header><span>SETUP</span><button type="button" onClick={() => setStep(1)}>Edit</button></header><h4>{name}</h4><p>{notes || "No notes"}</p><small>Testing {dimensionLabel(dimension, dimensionOther)} · Winner by {winner.replaceAll("_", " ")}</small></article><article><header><span>AUDIENCE</span><button type="button" onClick={() => setStep(3)}>Edit</button></header><h4>{totalLeads} leads across {variants.length} groups</h4><p>{allocation === "balanced" ? "Balanced by area and ZIP code" : "Random allocation"}</p></article>{variants.map((variant, index) => <article className="message" key={variant.id}><header><span>{variant.label.toUpperCase()}</span><button type="button" onClick={() => { setActiveVariant(index); setStep(2); }}>Edit</button></header><pre>{variant.message}</pre><small>{variant.leads.length} leads{variant.followup ? ` · Follow-up after ${variant.followupDelay} hours` : " · No follow-up"}</small></article>)}</div></section> : null}
+        {step === 5 ? <section className="experiment-step"><div className="experiment-step-title"><span>STEP 5</span><h3>Review before launch</h3><p>Review everything, then schedule the experiment or send it immediately.</p></div><div className="experiment-review"><article><header><span>LAUNCH & COST</span><button type="button" onClick={() => setStep(4)}>Edit</button></header><h4>Schedule for {new Date(schedule).toLocaleString()} ({timezone})</h4><p>Or choose Send now below · Maximum ${(totalMessages * COST_PER_MESSAGE).toFixed(2)}</p></article><article><header><span>SETUP</span><button type="button" onClick={() => setStep(1)}>Edit</button></header><h4>{name}</h4><p>{notes || "No notes"}</p><small>Testing {dimensionLabel(dimension, dimensionOther)} · Winner by {winner.replaceAll("_", " ")}</small></article><article><header><span>AUDIENCE</span><button type="button" onClick={() => setStep(3)}>Edit</button></header><h4>{totalLeads} leads across {variants.length} groups</h4><p>{PICK_OPTIONS.find((option) => option.value === pick)?.summary} · {allocation === "balanced" ? "Balanced by area and ZIP code" : "Random allocation"}</p></article>{variants.map((variant, index) => <article className="message" key={variant.id}><header><span>{variant.label.toUpperCase()}</span><button type="button" onClick={() => { setActiveVariant(index); setStep(2); }}>Edit</button></header><pre>{variant.message}</pre><small>{variant.leads.length} leads{variant.followup ? ` · Follow-up after ${variant.followupDelay} hours` : " · No follow-up"}</small></article>)}</div></section> : null}
       </main>
       {error ? <p className="experiment-error" role="alert">{error}</p> : null}
       <footer><div className="experiment-draft-actions"><button type="button" className="sms-button-secondary" onClick={() => onSave(snapshot())}>Save draft</button><button type="button" className="experiment-discard" onClick={onDiscard}>Discard</button>{step > 1 ? <button type="button" className="sms-button-secondary" onClick={() => { setError(""); setStep((value) => value - 1); }}>Back</button> : null}</div><span>Step {step} of 5</span>{step < 5 ? <button type="button" className="button" disabled={busy} onClick={() => { if (validateStep()) { const nextStep = step + 1; setStep(nextStep); if (nextStep === 3 && totalLeads === 0) void loadAudience(true); } }}>{busy ? "Preparing…" : "Continue"}</button> : <div className="experiment-launch-actions"><button type="button" className="sms-button-secondary" disabled={busy} onClick={() => void launch()}>{busy ? "Working…" : "Schedule experiment"}</button><button type="button" className="button" disabled={busy} onClick={() => void launch(true)}>{busy ? "Sending…" : "Send now"}</button></div>}</footer>
@@ -310,6 +330,26 @@ const PROGRESS_POLL_MS = 8000;
 
 /** What the progress poll watches on each experiment between refreshes. */
 type ExperimentProgress = { status: Experiment["status"]; outreachComplete: boolean };
+
+/**
+ * Experiments still expected to announce something (a launch, a failure, or
+ * finished outreach) are remembered in localStorage, so a hard refresh or a
+ * visit to another page cannot swallow the toast. Settled experiments are
+ * dropped, which also keeps a second tab from announcing the same change.
+ * Returns null when storage is unavailable; the in-memory map is used then.
+ */
+function readProgress(token: string): Record<string, ExperimentProgress> | null {
+  try {
+    const value = JSON.parse(localStorage.getItem(userStorageKey(token, "experiment-progress")) ?? "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch { return null; }
+}
+function writeProgress(token: string, progress: Record<string, ExperimentProgress>): void {
+  try { localStorage.setItem(userStorageKey(token, "experiment-progress"), JSON.stringify(progress)); } catch { /* storage full or blocked */ }
+}
+function awaitsAnnouncement(item: Experiment): boolean {
+  return item.status === "scheduled" || item.status === "launching" || (item.status === "running" && !item.outreach_complete);
+}
 
 /**
  * True while the server is still expected to change this experiment: a due or
@@ -333,23 +373,26 @@ function launchToast(item: Experiment): { message: string; tone: ToastTone } {
   if (item.status === "scheduled") {
     return { tone: "success", message: `${item.name} is scheduled for ${scheduledLabel(item.scheduled_at, item.timezone)} (${item.timezone}).` };
   }
+  if (item.status === "launching") {
+    // Send now answers before queueing finishes; the poll announces the launch.
+    return { tone: "success", message: `${item.name} is processing. Queueing outreach to ${owners}…` };
+  }
   return { tone: "success", message: `${item.name} launched successfully. Outreach is sending to ${owners}.` };
 }
 
-export function ExperimentWorkspace({ token, open, campaigns = [], dateFrom = "", dateTo = "", outcomeFilter = "all", routeSection, routeId, onRouteChange, onOpenDetail, onClose, onUnauthorized }: Props) {
+export function ExperimentWorkspace({ token, open, routeSection, routeId, onRouteChange, onOpenDetail, onExperimentsChange, onDraftCountChange, onCloseDrafts, onClose, onUnauthorized }: Props) {
   const [items, setItems] = useState<Experiment[]>([]);
   const [drafts, setDrafts] = useState<SavedExperimentDraft[]>([]);
-  const [activeScreen, setActiveScreen] = useState<"drafts" | "scheduled">("scheduled");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [isStatusFilterOpen, setIsStatusFilterOpen] = useState(false);
   const [editingDraft, setEditingDraft] = useState<SavedExperimentDraft | null>(null);
   const [error, setError] = useState("");
   const [closedDraftRoute, setClosedDraftRoute] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
-  const statusFilterRef = useRef<HTMLDivElement | null>(null);
   /** The last seen status of each experiment, so only real changes announce themselves. */
   const progressRef = useRef<Map<number, ExperimentProgress>>(new Map());
-  const load = useCallback(async () => { if (!token) return; try { setItems(await listExperiments(token)); } catch (cause) { if ((cause as { status?: number }).status === 401) onUnauthorized(); else setError(cause instanceof Error ? cause.message : "Could not load experiments."); } }, [onUnauthorized, token]);
+  /** The empty starting list is not news: only a loaded list is reported. */
+  const hasLoadedRef = useRef(false);
+  const draftsPanelRef = useRef<HTMLElement | null>(null);
+  const load = useCallback(async () => { if (!token) return; try { setItems(await listExperiments(token)); hasLoadedRef.current = true; } catch (cause) { if ((cause as { status?: number }).status === 401) onUnauthorized(); else setError(cause instanceof Error ? cause.message : "Could not load experiments."); } }, [onUnauthorized, token]);
   useEffect(() => {
     // Loading is an external API synchronization, not derived local state.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -361,13 +404,20 @@ export function ExperimentWorkspace({ token, open, campaigns = [], dateFrom = ""
     setDrafts(readDrafts(token));
   }, [token]);
   useEffect(() => {
-    // An experiment first seen in this session is only recorded: the launch it
-    // reports already happened, and the wizard announced the one it just sent.
+    // An experiment never seen before is only recorded: the launch it reports
+    // already happened, and the wizard announced the one it just sent. The
+    // stored progress survives reloads, so a change that finished while the
+    // page was away is still announced once on the next load.
+    if (!hasLoadedRef.current) return;
     const seen = progressRef.current;
+    const stored = readProgress(token);
     const announcements: { message: string; tone: ToastTone }[] = [];
+    const pending: Record<string, ExperimentProgress> = {};
     for (const item of items) {
-      const previous = seen.get(item.id);
-      seen.set(item.id, { status: item.status, outreachComplete: item.outreach_complete });
+      const previous = stored ? stored[String(item.id)] : seen.get(item.id);
+      const current = { status: item.status, outreachComplete: item.outreach_complete };
+      seen.set(item.id, current);
+      if (awaitsAnnouncement(item)) pending[String(item.id)] = current;
       if (!previous) continue;
       if (previous.status !== item.status && item.status === "running") {
         announcements.push({ tone: "success", message: `${item.name} launched successfully. Outreach is sending to ${item.total_leads} ${item.total_leads === 1 ? "owner" : "owners"}.` });
@@ -379,13 +429,14 @@ export function ExperimentWorkspace({ token, open, campaigns = [], dateFrom = ""
         announcements.push({ tone: "success", message: `${item.name}: outreach completed. ${item.outreach_conversations} ${item.outreach_conversations === 1 ? "owner" : "owners"} texted across ${item.variants.length} ${item.variants.length === 1 ? "group" : "groups"}.` });
       }
     }
+    if (stored) writeProgress(token, pending);
     // One toast is visible at a time; the newest change is the one to show.
     if (announcements.length) {
       // Announcing is a reaction to new server state, not derived local state.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setToast(announcements[announcements.length - 1]);
     }
-  }, [items]);
+  }, [items, token]);
   useEffect(() => {
     // Launching and sending both finish in the background, so the list is
     // re-read only while something is actually in flight.
@@ -394,11 +445,11 @@ export function ExperimentWorkspace({ token, open, campaigns = [], dateFrom = ""
     return () => clearInterval(timer);
   }, [items, load]);
   useEffect(() => {
-    if (!routeSection) return;
-    // A copied Analysis URL restores the same management screen.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setActiveScreen(routeSection === "launched" ? "scheduled" : "drafts");
-  }, [routeId, routeSection]);
+    if (hasLoadedRef.current) onExperimentsChange?.(items);
+  }, [items, onExperimentsChange]);
+  useEffect(() => {
+    onDraftCountChange?.(drafts.length);
+  }, [drafts.length, onDraftCountChange]);
   useEffect(() => {
     if (closedDraftRoute && closedDraftRoute !== routeId) {
       // Moving away makes that draft URL eligible to open again later.
@@ -413,68 +464,35 @@ export function ExperimentWorkspace({ token, open, campaigns = [], dateFrom = ""
       setEditingDraft(draft);
     }
   }, [closedDraftRoute, drafts, routeId, routeSection]);
-  useEffect(() => {
-    if (!isStatusFilterOpen) return;
-    const close = (event: PointerEvent) => {
-      if (!statusFilterRef.current?.contains(event.target as Node)) setIsStatusFilterOpen(false);
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setIsStatusFilterOpen(false);
-    };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", close);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [isStatusFilterOpen]);
-  const visible = useMemo(() => items.filter((item) => item.status !== "cancelled"), [items]);
-  const campaignById = useMemo(() => new Map(campaigns.map((campaign) => [campaign.id, campaign])), [campaigns]);
-  const experimentOutcomes = useMemo(() => new Map(visible.map((item) => {
-    const rows = item.campaign_ids.map((id) => campaignById.get(id)).filter((campaign): campaign is Campaign => Boolean(campaign));
-    return [item.id, {
-      outreached: rows.reduce((sum, campaign) => sum + campaign.delivered, 0),
-      replied: rows.reduce((sum, campaign) => sum + campaign.replied, 0),
-      positive: rows.reduce((sum, campaign) => sum + campaign.positive_replies, 0),
-    }];
-  })), [campaignById, visible]);
-  const filteredVisible = useMemo(() => visible.filter((item) => {
-    const scheduled = new Date(/[Z+]$/.test(item.scheduled_at) ? item.scheduled_at : `${item.scheduled_at}Z`);
-    if (dateFrom && scheduled < new Date(`${dateFrom}T00:00:00`)) return false;
-    if (dateTo && scheduled > new Date(`${dateTo}T23:59:59.999`)) return false;
-    if (statusFilter !== "all" && item.status !== statusFilter) return false;
-    const outcome = experimentOutcomes.get(item.id) ?? { outreached: 0, replied: 0, positive: 0 };
-    if (outcomeFilter === "positive" && outcome.positive === 0) return false;
-    if (outcomeFilter === "replied" && outcome.replied === 0) return false;
-    if (outcomeFilter === "no_reply" && (outcome.outreached === 0 || outcome.replied > 0)) return false;
-    return true;
-  }), [dateFrom, dateTo, experimentOutcomes, outcomeFilter, statusFilter, visible]);
-  const filtersActive = Boolean(dateFrom || dateTo || statusFilter !== "all" || outcomeFilter !== "all");
-  async function cancel(item: Experiment) { try { const updated = await cancelExperiment(item.id, token); setItems((rows) => rows.map((row) => row.id === updated.id ? updated : row)); } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not cancel the experiment."); } }
   function saveDraft(draft: SavedExperimentDraft) {
     const next = [draft, ...drafts.filter((item) => item.id !== draft.id)].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     setClosedDraftRoute(routeId ?? "new");
-    setDrafts(next); writeDrafts(token, next); setEditingDraft(null); setActiveScreen("drafts"); onRouteChange?.("drafted"); onClose();
+    setDrafts(next); writeDrafts(token, next); setEditingDraft(null); onRouteChange?.("drafted"); onClose();
   }
   function removeDraft(id: string | undefined, updateRoute = true) {
     const next = id ? drafts.filter((item) => item.id !== id) : drafts;
     setClosedDraftRoute(routeId ?? "new");
-    setDrafts(next); writeDrafts(token, next); setEditingDraft(null); if (updateRoute) onRouteChange?.("drafted"); onClose();
+    setDrafts(next); writeDrafts(token, next); setEditingDraft(null);
+    // Discarding a brand-new experiment returns to where the user came from.
+    if (updateRoute) { if (!id && onCloseDrafts) onCloseDrafts(); else onRouteChange?.("drafted"); }
+    onClose();
   }
   const opensNewRoute = routeSection === "drafted" && routeId === "new" && closedDraftRoute !== "new";
+  const showsDraftsPanel = routeSection === "drafted" && !routeId;
+  useEffect(() => {
+    // The panel sits below the filters, which fill a phone screen, so it is brought into view.
+    if (showsDraftsPanel) draftsPanelRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }, [showsDraftsPanel]);
   return <>
     {toast ? <Toast message={toast.message} tone={toast.tone} onDone={() => setToast(null)} /> : null}
-    {open || opensNewRoute || editingDraft ? <ExperimentWizard key={editingDraft?.id ?? "new"} token={token} initialDraft={editingDraft ?? undefined} onSave={saveDraft} onDiscard={() => removeDraft(editingDraft?.id)} onDone={(item) => { removeDraft(editingDraft?.id, false); setItems((rows) => [item, ...rows]); setActiveScreen("scheduled"); onRouteChange?.("launched", item.id); setToast(launchToast(item)); }} /> : null}
-    <section className="experiment-list experiment-management">
-      <header><div><span>EXPERIMENTS</span><h2>Launched and drafted experiments</h2></div><small>{drafts.length + visible.length} total</small></header>
-      <nav className="experiment-screen-tabs" aria-label="Experiment status"><button type="button" className={activeScreen === "scheduled" ? "active" : ""} onClick={() => { setActiveScreen("scheduled"); onRouteChange?.("launched"); }}>Launched <b>{visible.length}</b></button><button type="button" className={activeScreen === "drafts" ? "active" : ""} onClick={() => { setActiveScreen("drafts"); onRouteChange?.("drafted"); }}>Drafted <b>{drafts.length}</b></button></nav>
-      {activeScreen === "scheduled" ? <div className="experiment-status-filter"><div className="experiment-status-filter-field" ref={statusFilterRef}><span id="experiment-status-filter-label">Status</span><button type="button" className="experiment-status-filter-trigger" aria-labelledby="experiment-status-filter-label experiment-status-filter-value" aria-haspopup="listbox" aria-expanded={isStatusFilterOpen} onClick={() => setIsStatusFilterOpen((open) => !open)}><span id="experiment-status-filter-value">{STATUS_FILTER_OPTIONS.find(([value]) => value === statusFilter)?.[1] ?? "All statuses"}</span><i aria-hidden="true" /></button>{isStatusFilterOpen ? <div className="experiment-status-filter-menu" role="listbox" aria-labelledby="experiment-status-filter-label">{STATUS_FILTER_OPTIONS.map(([value, label]) => <button type="button" role="option" aria-selected={statusFilter === value} className={statusFilter === value ? "selected" : ""} key={value} onClick={() => { setStatusFilter(value); setIsStatusFilterOpen(false); }}><span>{label}</span>{statusFilter === value ? <b aria-hidden="true">✓</b> : null}</button>)}</div> : null}</div>{statusFilter !== "all" ? <button type="button" onClick={() => { setStatusFilter("all"); setIsStatusFilterOpen(false); }}>Clear status</button> : null}</div> : null}
+    {open || opensNewRoute || editingDraft ? <ExperimentWizard key={editingDraft?.id ?? "new"} token={token} initialDraft={editingDraft ?? undefined} onSave={saveDraft} onDiscard={() => removeDraft(editingDraft?.id)} onDone={(item) => { removeDraft(editingDraft?.id, false); hasLoadedRef.current = true; setItems((rows) => [item, ...rows]); onOpenDetail?.(item.id); setToast(launchToast(item)); }} /> : null}
+    {routeSection === "drafted" ? <section ref={draftsPanelRef} className="experiment-list experiment-management" aria-label="Drafted experiments panel">
+      <header><div><span>DRAFTS</span><h2>Drafted experiments</h2></div><div className="experiment-drafts-header-actions"><small>{drafts.length} {drafts.length === 1 ? "draft" : "drafts"}</small>{onCloseDrafts ? <button type="button" aria-label="Close drafts" onClick={onCloseDrafts}>×</button> : null}</div></header>
       {error ? <p className="experiment-error">{error}</p> : null}
-      {activeScreen === "drafts" ? <div className={`experiment-screen-body${drafts.length > 3 ? " scrollable" : ""}`} aria-label="Drafted experiments">{drafts.length ? drafts.map((draft) => {
+      <div className={`experiment-screen-body${drafts.length > 3 ? " scrollable" : ""}`} aria-label="Drafted experiments">{drafts.length ? drafts.map((draft) => {
         const leadTotal = draft.variants.reduce((sum, variant) => sum + variant.leads.length, 0);
         return <article className="experiment-draft-card" key={draft.id}><header><div><span className="experiment-status draft">Draft</span><h3>{draft.name || "Untitled experiment"}</h3><p>Updated {new Date(draft.updatedAt).toLocaleString()}</p></div><div><button type="button" onClick={() => { setEditingDraft(draft); onRouteChange?.("drafted", draft.id); }}>Continue editing</button><button type="button" className="cancel" onClick={() => removeDraft(draft.id)}>Delete</button></div></header><div className="experiment-card-summary"><span>Step {draft.step} of 5</span><span>{draft.variants.length} groups</span><span>{leadTotal ? `${leadTotal} leads selected` : "Audience not selected"}</span><span>Testing {dimensionLabel(draft.dimension, draft.dimensionOther)}</span></div></article>;
-      }) : <div className="experiment-screen-empty"><strong>No experiment drafts</strong><p>Start a new experiment and choose Save draft whenever you want to continue later.</p></div>}</div> : null}
-      {activeScreen === "scheduled" ? <div className={`experiment-screen-body${filteredVisible.length > 3 ? " scrollable" : ""}`} aria-label="Launched experiments">{filteredVisible.length ? filteredVisible.map((item) => { const outcome = experimentOutcomes.get(item.id) ?? { outreached: 0, replied: 0, positive: 0 }; return <article key={item.id}><header><div><span className={`experiment-status ${item.status}`}>{item.status}</span><h3>{item.name}</h3><p>{scheduledLabel(item.scheduled_at, item.timezone)} · {item.timezone}</p><div className="experiment-outcome-summary"><span>{outcome.outreached} properties outreached</span><span>{item.outreach_conversations} conversations</span><span>{outcome.replied} replied</span><span className={outcome.positive > 0 ? "positive" : ""}>{outcome.positive} positive</span></div></div><div>{item.status === "running" && onOpenDetail ? <button type="button" onClick={() => onOpenDetail(item.id)}>View details</button> : null}{item.status === "scheduled" ? <button className="cancel" type="button" onClick={() => void cancel(item)}>Cancel</button> : null}</div></header></article>; }) : <div className="experiment-screen-empty"><strong>{filtersActive ? "No experiments match these filters" : "No launched experiments"}</strong><p>{filtersActive ? "Change or clear the filters to see more experiments." : "Completed drafts appear here after the final review and launch scheduling step."}</p></div>}</div> : null}
-    </section>
+      }) : <div className="experiment-screen-empty"><strong>No experiment drafts</strong><p>Start a new experiment and choose Save draft whenever you want to continue later.</p></div>}</div>
+    </section> : null}
   </>;
 }

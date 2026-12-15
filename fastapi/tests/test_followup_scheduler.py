@@ -1,7 +1,8 @@
 from datetime import datetime, timedelta
 
 from app.core.config import settings
-from app.models import Campaign, Conversation, Message
+from app.models import Campaign, Conversation, Lead, Message
+from app.sms import service as sms_service
 from app.sms import followup_scheduler
 
 
@@ -177,3 +178,142 @@ def test_single_followup_uses_first_followup_wording():
     assert generate_no_response_followup(thread, [], 1, 3).startswith('Just circling back')
     assert generate_no_response_followup(thread, [], 2, 3).startswith('I wanted to follow up once more')
     assert generate_no_response_followup(thread, [], 3, 3).startswith('Just closing the loop')
+
+
+def _mock_followup_text(monkeypatch):
+    monkeypatch.setattr(
+        followup_scheduler.bobbie, 'generate_no_response_followup',
+        lambda *_args, **_kwargs: 'Checking in',
+    )
+
+
+def test_telnyx_stop_failure_is_terminal_and_suppresses_duplicate_recipient_rows(
+        session, make_user, monkeypatch):
+    conversation = _thread(session, make_user)
+    duplicate = Conversation(contact='(312) 555-0120', user_id=conversation.user_id,
+                             ai_enabled=True, handled_by='bobbie', lead_status='processing')
+    lead = Lead(user_id=conversation.user_id, owner_name='Ana', phone='+1 312 555 0120',
+                property_address='950 Edgar Dr', dnc=False)
+    session.add_all([duplicate, lead])
+    session.commit()
+    _mock_followup_text(monkeypatch)
+    monkeypatch.setattr(
+        sms_service, 'send_sms',
+        lambda _payload: (_ for _ in ()).throw(sms_service.SmsDeliveryError(
+            'Telnyx error: blocked', provider_code='40300', http_status=403,
+            category='recipient_opted_out', suppress_recipient=True,
+        )),
+    )
+
+    assert followup_scheduler.process_due_conversation(session, conversation.id) == 'failed'
+    session.expire_all()
+    primary = session.get(Conversation, conversation.id)
+    duplicate = session.get(Conversation, duplicate.id)
+    lead = session.get(Lead, lead.id)
+    failed = session.query(Message).filter(Message.conversation_id == primary.id).one()
+    assert primary.followup_retry_count == 1
+    assert primary.followup_last_failure_code == '40300'
+    assert primary.followup_last_http_status == 403
+    assert primary.next_followup_at is None
+    assert primary.dnc_alert is True and duplicate.dnc_alert is True and lead.dnc is True
+    assert failed.status == 'sending_failed'
+    assert failed.failure_code == '40300' and failed.provider_http_status == 403
+    from app.experiments.service import _followup_analytics
+    analytics, _by_campaign = _followup_analytics(session, [primary.campaign_id])
+    assert analytics['sent'] == 0
+
+
+def test_transient_followup_retries_persist_with_backoff_and_reset_after_acceptance(
+        session, make_user, monkeypatch):
+    conversation = _thread(session, make_user)
+    _mock_followup_text(monkeypatch)
+    monkeypatch.setitem(settings['sms_submission'], 'max_attempts', 3)
+    monkeypatch.setitem(settings['sms'], 'followup_retry_base_seconds', 5)
+    calls = {'count': 0}
+
+    def flaky(_payload):
+        calls['count'] += 1
+        if calls['count'] < 3:
+            raise sms_service.SmsDeliveryError(
+                'temporary outage', retryable=True, provider_code='50000',
+                http_status=503, category='provider_transient')
+        return {'data': {'id': 'accepted-third-attempt'}}
+
+    monkeypatch.setattr(sms_service, 'send_sms', flaky)
+    start = datetime(2026, 12, 3, 8, 0)
+    assert followup_scheduler.process_due_conversation(session, conversation.id, start) == 'retry'
+    session.refresh(conversation)
+    assert conversation.followup_retry_count == 1
+    assert conversation.next_followup_at == start + timedelta(seconds=5)
+
+    # Expiring the identity map proves the retry state is read back from the
+    # database rather than retained only in process memory.
+    session.expire_all()
+    assert followup_scheduler.process_due_conversation(
+        session, conversation.id, start + timedelta(seconds=5)) == 'retry'
+    session.refresh(conversation)
+    assert conversation.followup_retry_count == 2
+    assert conversation.next_followup_at == start + timedelta(seconds=15)
+
+    assert followup_scheduler.process_due_conversation(
+        session, conversation.id, start + timedelta(seconds=15)) == 'sent'
+    session.refresh(conversation)
+    assert conversation.followup_retry_count == 0
+    assert conversation.followup_attempt_count == 1
+    assert conversation.followup_last_failure_code is None
+
+
+def test_transient_followup_stops_after_retry_exhaustion(session, make_user, monkeypatch):
+    conversation = _thread(session, make_user)
+    _mock_followup_text(monkeypatch)
+    monkeypatch.setitem(settings['sms_submission'], 'max_attempts', 2)
+    monkeypatch.setitem(settings['sms'], 'followup_retry_base_seconds', 1)
+    monkeypatch.setattr(
+        sms_service, 'send_sms',
+        lambda _payload: (_ for _ in ()).throw(sms_service.SmsDeliveryError(
+            'temporary outage', retryable=True, http_status=503,
+            category='provider_transient')),
+    )
+    start = datetime(2026, 12, 3, 8, 0)
+    assert followup_scheduler.process_due_conversation(session, conversation.id, start) == 'retry'
+    assert followup_scheduler.process_due_conversation(
+        session, conversation.id, start + timedelta(seconds=1)) == 'failed'
+    session.refresh(conversation)
+    assert conversation.followup_retry_count == 2
+    assert conversation.next_followup_at is None
+
+
+def test_uncertain_followup_acceptance_is_never_retried(session, make_user, monkeypatch):
+    conversation = _thread(session, make_user)
+    _mock_followup_text(monkeypatch)
+    monkeypatch.setattr(
+        sms_service, 'send_sms',
+        lambda _payload: (_ for _ in ()).throw(sms_service.SmsDeliveryError(
+            'timeout after submit', ambiguous=True, category='acceptance_unknown')),
+    )
+    assert followup_scheduler.process_due_conversation(session, conversation.id) == 'uncertain'
+    session.refresh(conversation)
+    message = session.query(Message).filter(Message.conversation_id == conversation.id).one()
+    assert conversation.next_followup_at is None
+    assert message.status == 'delivery_unconfirmed'
+
+
+def test_scheduler_restart_quarantines_inflight_followup_instead_of_resending(
+        session, make_user, monkeypatch):
+    conversation = _thread(session, make_user)
+    session.add(Message(
+        conversation_id=conversation.id, direction='outbound', text='Checking in',
+        event_type='ai.followup.1', status='submitting', created_at=datetime.utcnow(),
+    ))
+    session.commit()
+    _mock_followup_text(monkeypatch)
+    monkeypatch.setattr(
+        sms_service, 'send_sms',
+        lambda _payload: (_ for _ in ()).throw(AssertionError('must not resubmit')),
+    )
+
+    assert followup_scheduler.process_due_conversation(session, conversation.id) == 'uncertain'
+    session.refresh(conversation)
+    message = session.query(Message).filter(Message.conversation_id == conversation.id).one()
+    assert conversation.next_followup_at is None
+    assert message.status == 'delivery_unconfirmed'

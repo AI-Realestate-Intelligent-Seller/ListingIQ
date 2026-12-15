@@ -20,6 +20,7 @@ import { actionFromUrl, parseNotificationAction, type DashboardTab, type Notific
  *   /dashboard/{role}/analysis/launched/{experimentId}
  *   /dashboard/{role}/analysis/experiments/{experimentId}
  *   /dashboard/{role}/analysis/comparison/{experiments|campaigns}?ids=1,2
+ *   /dashboard/{role}/analysis/overall
  *   /dashboard/{role}/calendar/{bookingId}
  *
  * Legacy `/dashboard?view=…&conversation_id=…` links (push notifications,
@@ -83,7 +84,7 @@ export function dashboardPath(role: string, action: NotificationAction): string 
 
 /** Analysis owns nested draft, launch, and comparison URLs inside its mounted view. */
 export function isAddressableAnalysisPath(pathname: string): boolean {
-  return /^\/dashboard\/[^/]+\/analysis\/(?:drafted(?:\/[^/]+)?|launched(?:\/\d+)?|experiments\/\d+|comparison\/(?:experiments|campaigns))\/?$/.test(pathname);
+  return /^\/dashboard\/[^/]+\/analysis\/(?:overall|drafted(?:\/[^/]+)?|launched(?:\/\d+)?|experiments\/\d+|comparison\/(?:experiments|campaigns))\/?$/.test(pathname);
 }
 
 /** Parse `/dashboard/{role}/{section}[/{id}]`. Null when no section is in the path. */
