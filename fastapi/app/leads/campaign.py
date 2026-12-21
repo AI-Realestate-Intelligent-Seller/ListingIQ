@@ -34,9 +34,11 @@ from . import reason_suggest
 from . import template as message_template
 from .catalog import SIGNALS, signal_label
 from .importer import normalize_phone
-from .service import (ACTIVE_OUTBOUND_STATUSES, GROUPED_OUTREACH_STATUS, UNREACHABLE_STAGES,
-                      contacted_phone_keys, conversation_property_details, derive_stage,
+from .service import (ACTIVE_OUTBOUND_STATUSES, GROUPED_OUTREACH_STATUS, MAYBE_MOBILE_STAGE,
+                      UNREACHABLE_STAGES, contacted_phone_keys, conversation_property_details,
+                      derive_stage, has_non_mobile_phone, is_ambiguous_line_type,
                       is_contacted_owner, lead_phone_numbers, outreach_reason,
+                      unchecked_alternate_phones,
                       predefined_reason, random_pool_lead_ids, serialize, split_signals)
 
 PROVIDER_LEAD_SOURCE = 'provider_distribution'
@@ -1307,6 +1309,7 @@ STAGE_REFUSAL: dict[str, str] = {
     'in_campaign': 'Already texted in a campaign.',
     'needs_review': 'Needs review — no usable phone number.',
     'not_mobile': 'Number is not a mobile; campaigns send only to mobile numbers.',
+    'maybe_mobile': 'Number may not be a mobile; add this lead to a campaign instead.',
     'no_address': 'No property address for Bobbie to reference.',
 }
 
@@ -1319,8 +1322,88 @@ def selection_reason(lead: Lead) -> str | None:
     leads that are on the DNC list or have no number.
     """
     stage = derive_stage(lead)
-    if stage != 'ready':
+    # "May not be mobile" is chosen deliberately from its own list, under a
+    # warning; the send still checks every number before texting it.
+    if stage not in ('ready', MAYBE_MOBILE_STAGE):
         return STAGE_REFUSAL.get(stage, 'Not ready for outreach.')
+    return None
+
+
+def uses_number_fallback(lead: Lead) -> bool:
+    """Whether a failed lookup may move this lead's job on to its next number.
+
+    Provider leads are excluded: each of their numbers is already its own
+    recipient row with its own job (see `_expand_provider_lead`).
+    """
+    return lead.source not in (PROVIDER_LEAD_SOURCE, PROVIDER_CONTACT_SOURCE)
+
+
+def start_on_unchecked_number(lead: Lead) -> bool:
+    """Point a lead whose number is known non-mobile at its first unchecked one.
+
+    Texting a number already confirmed as a landline cannot succeed, so the
+    send begins with the next candidate instead of paying to look it up again.
+    """
+    if not uses_number_fallback(lead) or not has_non_mobile_phone(lead):
+        return False
+    alternates = unchecked_alternate_phones(lead)
+    if not alternates:
+        return False
+    lead.phone = alternates[0]
+    return True
+
+
+def known_ambiguous_number(lead: Lead, phone: str, before: datetime) -> bool:
+    """True when `phone` was already "fixed line or mobile" before `before`.
+
+    A campaign built after that result was on file chose the number knowingly
+    (from "May not be mobile"), so the ambiguous type is accepted for it.
+    """
+    target = normalize_phone(phone or '')
+    for row in lead_phone_numbers(lead):
+        if normalize_phone(row.get('phone') or '') != target:
+            continue
+        if not is_ambiguous_line_type(row.get('type')):
+            return False
+        try:
+            checked = datetime.fromisoformat(
+                str(row.get('lookup_checked_at')).replace('Z', '+00:00')).replace(tzinfo=None)
+        except (TypeError, ValueError):
+            return False
+        return checked < before
+    return False
+
+
+def next_campaign_number(session: Session, user: User, lead: Lead,
+                         before: datetime, failed: str) -> str | None:
+    """The number a failed lookup should move on to, or None when none is left.
+
+    Unchecked numbers come first, in the lead's order; a number already known
+    as "fixed line or mobile" is the last resort. A number whose property and
+    phone pair another send already claimed is passed over.
+    """
+    candidates = unchecked_alternate_phones(lead)
+    ambiguous = ambiguous_fallback_number(lead, before, failed)
+    if ambiguous and ambiguous not in candidates:
+        candidates.append(ambiguous)
+    original = lead.phone
+    scope = brokerage_user_ids(session, user)
+    for number in candidates:
+        lead.phone = number
+        if claims_on(session, scope, [lead]).reason_for(lead) is None:
+            return number
+    lead.phone = original
+    return None
+
+
+def ambiguous_fallback_number(lead: Lead, before: datetime, exclude: str) -> str | None:
+    """A non-DNC number on the lead known as "fixed line or mobile" before `before`."""
+    skip = normalize_phone(exclude or '')
+    for row in lead_phone_numbers(lead):
+        number = normalize_phone(row.get('phone') or '')
+        if number and number != skip and not row.get('dnc') \
+                and known_ambiguous_number(lead, number, before):
+            return number
     return None
 
 
@@ -1667,6 +1750,9 @@ def _enqueue_recipient_ids(
     jobs: list[OutboundSmsJob] = []
     for recipient_batch in _batches(recipient_ids):
         people = members_by_ids(session, user, campaign, recipient_batch)
+        for lead in people:
+            # Before claims are read, so the number actually texted is checked.
+            start_on_unchecked_number(lead)
         claims = claims_on(session, scope, people)
         for lead in people:
             blocked = _blocking_reason(lead, claims)

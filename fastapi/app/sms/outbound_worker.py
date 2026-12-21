@@ -175,6 +175,12 @@ def process_lookup_once(worker_id: str = 'lookup-coordinator') -> bool:
             return False
         lead = session.get(Lead, job.lead_id)
         result = number_lookup.lookup_number(job.to_number)
+        # Read before this result is saved over it: an ambiguous type already
+        # on file when the campaign was built was accepted by the broker.
+        accepted_ambiguous = bool(
+            lead is not None and job.created_at is not None
+            and campaign_service.known_ambiguous_number(lead, job.to_number, job.created_at)
+        )
         if lead is not None:
             campaign_service._save_number_lookup(lead, result)
             details = campaign_service._stored_details(lead)
@@ -183,8 +189,26 @@ def process_lookup_once(worker_id: str = 'lookup-coordinator') -> bool:
             if parent is not None:
                 campaign_service._save_number_lookup(parent, result)
         reason = campaign_service._lookup_skip_reason(result)
-        job.status = 'skipped' if reason else 'queued'
-        job.last_error = reason
+        if reason and accepted_ambiguous and campaign_service.is_ambiguous_line_type(result.line_type):
+            reason = None
+        next_number = None
+        if reason and lead is not None and campaign_service.uses_number_fallback(lead):
+            # One owner, several numbers: try the next one rather than giving
+            # up on the owner because the first number was a landline.
+            user = session.get(User, job.user_id)
+            if user is not None:
+                next_number = campaign_service.next_campaign_number(
+                    session, user, lead, job.created_at or datetime.utcnow(), job.to_number,
+                )
+        if next_number:
+            lead.phone = next_number
+            job.to_number = next_number
+            job.status = 'awaiting_lookup'
+            job.last_error = None
+            reason = None
+        else:
+            job.status = 'skipped' if reason else 'queued'
+            job.last_error = reason
         job.claimed_at = None
         job.worker_id = None
         session.commit()

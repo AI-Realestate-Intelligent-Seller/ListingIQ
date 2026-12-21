@@ -16,6 +16,7 @@ const STAGE_CLASS: Record<LeadStage, string> = {
   in_campaign: "campaign",
   needs_review: "review",
   not_mobile: "not-mobile",
+  maybe_mobile: "maybe-mobile",
   no_address: "no-address",
   dnc: "dnc",
 };
@@ -545,6 +546,7 @@ const DEFAULT_STAGE_LABELS: Record<string, string> = {
   in_campaign: "In campaign",
   needs_review: "Needs review",
   not_mobile: "Not mobile",
+  maybe_mobile: "May not be mobile",
   dnc: "Do not contact",
 };
 

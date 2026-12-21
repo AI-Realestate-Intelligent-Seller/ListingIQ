@@ -265,11 +265,16 @@ def is_contacted_owner(lead: Lead, contacted: set[str]) -> bool:
 
 
 NON_MOBILE_STAGE = 'not_mobile'
+# Confirmed non-mobile, but not hopeless: the number came back with the
+# ambiguous "fixed line or mobile" type, or the lead has other numbers that
+# were never looked up. Shown beside Not mobile, and campaignable with a warning.
+MAYBE_MOBILE_STAGE = 'maybe_mobile'
 NO_ADDRESS_STAGE = 'no_address'
+AMBIGUOUS_LINE_TYPES = frozenset({'fixed line or mobile'})
 # The two stages the Lead Pool's Unreachable view is made of. Neither can be
 # texted as it stands, so both are kept out of the workable pool rather than
 # padding it with rows every campaign would refuse.
-UNREACHABLE_STAGES = (NON_MOBILE_STAGE, NO_ADDRESS_STAGE)
+UNREACHABLE_STAGES = (NON_MOBILE_STAGE, MAYBE_MOBILE_STAGE, NO_ADDRESS_STAGE)
 
 
 def has_non_mobile_phone(lead: Lead) -> bool:
@@ -277,6 +282,31 @@ def has_non_mobile_phone(lead: Lead) -> bool:
     line_type = (lead.phone_line_type or '').lower()
     return bool(lead.phone and line_type and line_type != 'mobile'
                 and lead.phone_lookup_number == lead.phone)
+
+
+def is_ambiguous_line_type(line_type: str | None) -> bool:
+    return (line_type or '').strip().lower() in AMBIGUOUS_LINE_TYPES
+
+
+def unchecked_alternate_phones(lead: Lead) -> list[str]:
+    """The lead's other non-DNC numbers that no lookup has checked yet, in order."""
+    current = normalize_phone(lead.phone or '')
+    result: list[str] = []
+    for row in lead_phone_numbers(lead):
+        number = normalize_phone(row.get('phone') or '')
+        if (not number or number == current or row.get('dnc')
+                or row.get('lookup_status') or number in result):
+            continue
+        result.append(number)
+    return result
+
+
+def is_maybe_mobile(lead: Lead) -> bool:
+    """A confirmed non-mobile lead that still has a realistic route to a mobile."""
+    return has_non_mobile_phone(lead) and (
+        is_ambiguous_line_type(lead.phone_line_type)
+        or bool(unchecked_alternate_phones(lead))
+    )
 
 
 def pool_textable_filter():
@@ -308,7 +338,7 @@ def derive_stage(lead: Lead, now: datetime | None = None) -> str:
         return 'needs_review'
     if has_non_mobile_phone(lead):
         # Listed under Unreachable; never back in the pool while the number is unchanged.
-        return NON_MOBILE_STAGE
+        return MAYBE_MOBILE_STAGE if is_maybe_mobile(lead) else NON_MOBILE_STAGE
     if not (lead.property_address or '').strip():
         # Bobbie's opening message names the property, so there is nothing to
         # send without one. The number is good, so this is a data gap the

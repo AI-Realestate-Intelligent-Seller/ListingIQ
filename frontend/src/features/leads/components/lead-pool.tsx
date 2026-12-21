@@ -79,7 +79,16 @@ const EMPTY_POOL: LeadPoolResponse = {
  * and a lead with no address has nothing for the opening message to be about.
  * Choosing one turns the table into that list.
  */
-const UNREACHABLE_STAGES = ["not_mobile", "no_address"] as const;
+const UNREACHABLE_STAGES = ["not_mobile", "maybe_mobile", "no_address"] as const;
+
+/** The one Unreachable list a campaign may still be built from, under a warning. */
+const MAYBE_MOBILE_STAGE = "maybe_mobile";
+
+const UNREACHABLE_EXPORT: Record<string, { title: string; file: string }> = {
+  not_mobile: { title: "No Mobile Line", file: "no-mobile-line" },
+  maybe_mobile: { title: "May Not Be Mobile", file: "may-not-be-mobile" },
+  no_address: { title: "No Address", file: "no-address" },
+};
 
 function isUnreachableView(stage: string): boolean {
   return (UNREACHABLE_STAGES as readonly string[]).includes(stage);
@@ -99,6 +108,7 @@ const STAGE_CLASS: Record<LeadStage, string> = {
   in_campaign: "campaign",
   needs_review: "review",
   not_mobile: "not-mobile",
+  maybe_mobile: "maybe-mobile",
   no_address: "no-address",
   dnc: "dnc",
 };
@@ -524,7 +534,7 @@ export function LeadPool({ onDraftCampaign, onOpenConversation }: LeadPoolProps)
       const url = URL.createObjectURL(file.blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = file.filename ?? `${stage === "not_mobile" ? "no-mobile-line" : "no-address"}-leads.${format}`;
+      link.download = file.filename ?? `${UNREACHABLE_EXPORT[stage]?.file ?? "unreachable"}-leads.${format}`;
       link.click();
       URL.revokeObjectURL(url);
       setNotice(`Exported ${leadsToShow.length.toLocaleString()} ${leadsToShow.length === 1 ? "lead" : "leads"} as ${format.toUpperCase()}.`);
@@ -1207,9 +1217,14 @@ useEffect(() => {
         unreachableCounts={pool.unreachable?.stages ?? {}}
       />
 
+      {stage === MAYBE_MOBILE_STAGE ? <section className="leads-maybe-mobile-note" role="note" aria-label="May not be mobile disclaimer">
+        <strong>Disclaimer: these leads have a high chance of being non-mobile.</strong>
+        <span>Each lead&apos;s main number is confirmed non-mobile, but its line type came back as &ldquo;fixed line or mobile&rdquo;, or the lead has other numbers that were never checked. They can still be added to a campaign: every number is checked before sending, and a lead with no mobile number is skipped without a text.</span>
+      </section> : null}
+
       {isUnreachableView(stage) ? <section className="leads-unreachable-export" aria-label="Export unreachable leads">
         <div>
-          <strong>Export {stage === "not_mobile" ? "No Mobile Line" : "No Address"} leads</strong>
+          <strong>Export {UNREACHABLE_EXPORT[stage]?.title ?? "Unreachable"} leads</strong>
           <span>Download all {leadsToShow.length.toLocaleString()} leads matching the active filters.</span>
         </div>
         <div>
@@ -1407,10 +1422,23 @@ useEffect(() => {
             <button type="button" className="sms-button-secondary" onClick={confirmRemoveSelected}>
               Remove
             </button>
-            {/* No campaign button here: a campaign, an experiment and an
-                individual message all refuse these leads, so offering it
-                would only produce a page of refusals. */}
-            {isUnreachableView(stage) ? null : (
+            {/* No campaign button in the other Unreachable lists: a campaign,
+                an experiment and an individual message all refuse those leads,
+                so offering it would only produce a page of refusals. */}
+            {stage === MAYBE_MOBILE_STAGE ? (
+              <button
+                className="button"
+                type="button"
+                onClick={() => {
+                  if (window.confirm("These leads have a high chance of being non-mobile. Each number is checked before sending, and leads with no mobile number are skipped. Create the campaign anyway?")) {
+                    void handleDraftCampaign(selectedVisible);
+                  }
+                }}
+                disabled={isDrafting}
+              >
+                {isDrafting ? "Opening…" : "✦ Create campaign anyway"}
+              </button>
+            ) : isUnreachableView(stage) ? null : (
               <button
                 className="button"
                 type="button"
@@ -1625,6 +1653,8 @@ useEffect(() => {
             <h3>
               {stage === "not_mobile"
                 ? "No landline or VoIP numbers"
+                : stage === MAYBE_MOBILE_STAGE
+                  ? "No leads that may not be mobile"
                 : stage === "no_address"
                   ? "Every lead has a property address"
                   : pool.facets.total === 0
@@ -1634,6 +1664,8 @@ useEffect(() => {
             <p>
               {stage === "not_mobile"
                 ? "Nothing here yet. A lead lands in this list when Telnyx confirms its number cannot receive texts, which happens as a campaign sends."
+                : stage === MAYBE_MOBILE_STAGE
+                  ? "Nothing here yet. A lead lands in this list when its number comes back as \u201cfixed line or mobile\u201d, or when its main number is non-mobile but it has other numbers no lookup has checked."
                 : stage === "no_address"
                   ? "Nothing here yet. A lead lands in this list when it arrives with a usable number but no property address, which is usually a missing column in the import."
                   : pool.facets.total === 0

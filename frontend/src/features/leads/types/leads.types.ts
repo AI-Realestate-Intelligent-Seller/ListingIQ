@@ -11,6 +11,8 @@ export type LeadStage =
   | "needs_review"
   /** Telnyx confirmed the number is a landline or VoIP: it cannot be texted. */
   | "not_mobile"
+  /** Confirmed non-mobile, but "fixed line or mobile" or with other numbers never checked. */
+  | "maybe_mobile"
   /** Good number, but no property for the opening message to be about. */
   | "no_address"
   | "ready";

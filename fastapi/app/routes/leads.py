@@ -136,7 +136,8 @@ def export_unreachable_leads(
         session, current_user, search, signal, stage, state, city, zip_code,
         north, south, east, west, polygon_points, addresses=address,
     )
-    slug = 'no-mobile-line' if stage == 'not_mobile' else 'no-address'
+    slug = {'not_mobile': 'no-mobile-line',
+            'maybe_mobile': 'may-not-be-mobile'}.get(stage, 'no-address')
     if format == 'xlsx':
         content = lead_exporter.xlsx_bytes(leads)
         media_type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

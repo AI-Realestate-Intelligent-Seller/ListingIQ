@@ -60,7 +60,7 @@ def test_the_pool_holds_only_workable_leads_and_the_filters_hold_the_rest(
     assert body['facets']['total'] == 1
     # The counts sit beside the pool, so neither list hides the other.
     assert body['unreachable'] == {
-        'total': 2, 'stages': {'not_mobile': 1, 'no_address': 1},
+        'total': 2, 'stages': {'not_mobile': 1, 'maybe_mobile': 0, 'no_address': 1},
     }
 
     for stage, expected in (('not_mobile', landline), ('no_address', no_address)):

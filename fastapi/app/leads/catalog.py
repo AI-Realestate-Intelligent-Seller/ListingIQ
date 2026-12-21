@@ -111,6 +111,7 @@ STAGES: dict[str, str] = {
     # The two Unreachable filters. Named for what is wrong rather than for what
     # the system did, because one of them is a data gap the broker can close.
     'not_mobile': 'No mobile line',
+    'maybe_mobile': 'May not be mobile',
     'no_address': 'Missing address',
 }
 
