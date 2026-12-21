@@ -105,6 +105,14 @@ def test_any_source_can_have_its_own_list(client, broker):
     assert import_to(client, broker, other, list_name='x' * 46).status_code == 400
 
 
+@pytest.mark.parametrize('header', ['Inquiry Source', 'Lead Source', 'Source'])
+def test_the_source_column_is_shown_whatever_it_is_called(client, broker, header):
+    import_to(client, broker, csv_file([['Zed', 'zed@example.com', 'Zillow']], ['Name', 'Email', header]))
+    lead = listed(client, broker)['Zed']
+    assert lead['inquiry_source'] == 'Zillow'
+    assert client.get(f"{LEADS}/{lead['id']}", headers=broker).json()['signals'] == []
+
+
 def test_preview_recognises_an_export_and_the_broker_can_overrule_it(client, broker):
     def preview(**data):
         return client.post(f'{LEADS}/preview', headers=broker, data=data).json()

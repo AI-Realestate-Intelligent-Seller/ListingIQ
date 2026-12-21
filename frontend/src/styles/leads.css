@@ -68,14 +68,26 @@
 
 .contact-list-note { margin: 12px 0; color: var(--muted); font-size: 12.5px; }
 .contact-list-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
-.contact-list-filters > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.contact-list-filters > [role="group"] { display: flex; flex-wrap: wrap; gap: 6px; }
 .contact-list-filters input { min-width: 260px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--white); font: inherit; font-size: 13px; }
 .contact-list td a { color: var(--blue); }
 .contact-list tbody tr { cursor: pointer; }
 .contact-list .leads-row-actions { width: 124px; }
-.contact-list .leads-row-actions .sms-icon-button { display: inline-grid; }
-.contact-list-filters select { padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--white); font: inherit; font-size: 13px; }
-.contact-list-filters select.on { border-color: var(--blue); background: var(--accent-soft); }
+.contact-list .leads-row-actions .sms-icon-button { display: inline-grid; opacity: 1; }
+.contact-list-selects { align-items: flex-end; }
+.contact-list-selects .popover-select { min-width: 138px; }
+.contact-list-selects .popover-select-trigger, .contact-list-selects .popover-select-menu button { font-size: 13px; }
+.contact-list-selects .popover-select.on .popover-select-trigger { border-color: var(--blue); background: var(--accent-soft); }
+.contact-list-selects .popover-select-menu { max-height: min(300px, 50vh); overflow-y: auto; }
+.contact-list-selects > .sms-muted, .contact-list-selects > .leads-clear { padding-bottom: 10px; }
+@media (max-width: 620px) {
+  /* Two per row, each menu exactly as wide as its button so none leaves the screen. */
+  .contact-list-selects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .contact-list-selects .popover-select { min-width: 0; }
+  .contact-list-selects .popover-select-menu { right: 0; }
+  .contact-list-selects .popover-select-menu button { white-space: normal; overflow-wrap: anywhere; }
+  .contact-list-filters input { width: 100%; min-width: 0; }
+}
 .contact-edit { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .contact-list-briefing { display: -webkit-box; max-width: 320px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
@@ -469,13 +481,15 @@
   margin-bottom: 12px; display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
   color: var(--muted); font-size: 12px;
 }
-.leads-bulk-select input,
-.leads-bulk-select select {
+.leads-bulk-select input {
   height: 36px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--white); color: var(--ink); font: inherit;
 }
 .leads-bulk-select input { width: 88px; padding: 0 10px; }
-.leads-bulk-select select { min-width: 130px; padding: 0 30px 0 10px; }
+.leads-bulk-select .popover-select { display: flex; align-items: center; gap: 9px; }
+.leads-bulk-select .popover-select > span { font-size: 12px; font-weight: 400; }
+.leads-bulk-select .popover-select-trigger { width: 130px; min-height: 36px; font-size: 12px; }
+.leads-bulk-select .popover-select-menu { right: 0; left: auto; min-width: 130px; }
 .leads-bulk-select .sms-button-secondary { min-height: 36px; padding: 7px 12px; }
 .leads-bulk-select small { margin-left: auto; }
 

@@ -41,7 +41,7 @@ beforeEach(() => {
     name: "SpaceMatch",
     leads: [
       lead(1, { owner_name: "Jake White", phone: "+13125550142", client_type: "Buyer", viewed_listing: "1750 N Clybourn Ave" }),
-      lead(2, { owner_name: "Emma Mail", email: "emma@example.com", client_type: "Renter" }),
+      lead(2, { owner_name: "Emma Mail", email: "emma@example.com", client_type: "Renter", inquiry_source: "Zillow" }),
     ],
   });
 });
@@ -53,6 +53,7 @@ it("shows how to reach each lead and filters by type", async () => {
   );
   expect((await screen.findByRole("link", { name: "+13125550142" })).getAttribute("href")).toBe("tel:+13125550142");
   expect(screen.getByRole("link", { name: "emma@example.com" }).getAttribute("href")).toBe("mailto:emma@example.com");
+  expect(screen.getByRole("cell", { name: "Zillow" })).toBeTruthy();
   expect(screen.getByText("Viewed: 1750 N Clybourn Ave")).toBeTruthy();
 
   fireEvent.click(within(screen.getByRole("group", { name: "Filter by lead type" })).getByRole("button", { name: /Buyer/ }));
@@ -90,7 +91,8 @@ it("selects only the leads that are shown", async () => {
   const { onRemove, onCreateCampaign } = renderList();
   fireEvent.click(await screen.findByRole("checkbox", { name: "Select all shown leads" }));
   expect(screen.getByText("2 leads selected")).toBeTruthy();
-  fireEvent.change(screen.getByRole("combobox", { name: "Any contact info" }), { target: { value: "email_only" } });
+  fireEvent.click(screen.getByRole("button", { name: "Contact info All" }));
+  fireEvent.click(screen.getByRole("option", { name: "Email only" }));
   expect(screen.queryByText("Jake White")).toBeNull();
   expect(screen.getByText("1 lead selected")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /Create campaign/ }));

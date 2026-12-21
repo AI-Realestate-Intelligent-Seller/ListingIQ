@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from ..models import Conversation, Lead, Message, User
 from ..tenancy import brokerage_user_ids
 from . import address as address_key
-from .importer import normalize_phone, score_lead
+from .importer import SOURCE_COLUMNS, column_named, normalize_phone, score_lead
 
 SOURCE_PREFIX = 'list:'
 # Lead.source holds 50 characters.
@@ -275,7 +275,7 @@ def _contact(lead: Lead) -> dict:
         'area': lead.area,
         'briefing': imported.get('Briefing'),
         'dnc': bool(lead.dnc),
-        'inquiry_source': imported.get('Inquiry Source'),
+        'inquiry_source': imported.get(column_named(list(imported), SOURCE_COLUMNS)),
         'conversation_id': lead.conversation_id,
         'last_activity_at': lead.last_activity_at,
         'created_at': lead.created_at,

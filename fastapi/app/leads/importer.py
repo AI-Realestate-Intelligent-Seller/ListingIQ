@@ -55,6 +55,8 @@ _DETAIL_SIGNALS: tuple[tuple[str, str, str], ...] = (
 # "Lead Type" may be a signal column, so these are not general aliases.
 _CLIENT_TYPE_COLUMNS = ('clienttype', 'contacttype', 'leadtype')
 _EXTERNAL_ID_COLUMNS = ('lpleadid', 'externalid', 'loftyleadid', 'leadid')
+# Where the lead came from. The pool reads such a column as signals.
+SOURCE_COLUMNS = ('inquirysource', 'leadsource', 'source')
 # Its presence marks a contact-list file; ordinary vendor lists do not have it.
 _CONTACT_LIST_MARKER = 'clienttype'
 
@@ -339,7 +341,7 @@ def _empty_meta() -> dict:
     }
 
 
-def _column_named(fieldnames: list[str], keys: tuple[str, ...]) -> str | None:
+def column_named(fieldnames: list[str], keys: tuple[str, ...]) -> str | None:
     """The column for the first of these keys the file has."""
     by_key = {_key(column): column for column in reversed(fieldnames)}
     return next((by_key[key] for key in keys if key in by_key), None)
@@ -350,7 +352,7 @@ def _read_rows(fieldnames: list[str], rows: Iterable[dict],
                contact_list: bool | None = False):
     """Map header-aligned dict rows onto normalized leads. Shared by CSV and XLSX."""
     if contact_list is None:
-        contact_list = _column_named(fieldnames, (_CONTACT_LIST_MARKER,)) is not None
+        contact_list = column_named(fieldnames, (_CONTACT_LIST_MARKER,)) is not None
     is_lofty = any(_key(column) == 'loftyleadid' for column in fieldnames)
     effective_overrides = dict(overrides or {})
     # "Lead Type" precedes "Tags" in Lofty exports, but it describes the CRM
@@ -362,10 +364,11 @@ def _read_rows(fieldnames: list[str], rows: Iterable[dict],
     list_columns: dict[str, str | None] = {}
     if contact_list:
         list_columns = {
-            'client_type': _column_named(fieldnames, _CLIENT_TYPE_COLUMNS),
-            'external_id': _column_named(fieldnames, _EXTERNAL_ID_COLUMNS),
+            'client_type': column_named(fieldnames, _CLIENT_TYPE_COLUMNS),
+            'external_id': column_named(fieldnames, _EXTERNAL_ID_COLUMNS),
         }
-        if fields.get('signals') == list_columns['client_type']:
+        if fields.get('signals') in (list_columns['client_type'],
+                                     column_named(fieldnames, SOURCE_COLUMNS)):
             fields.pop('signals', None)
     meta = {
         'contact_list': contact_list,

@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 
+import { PopoverSelect } from "@/components/forms/popover-select";
+
 import { fetchContactList, openContactChat } from "../api/leads-api";
 import { contactsCsv, filterContacts, NO_FILTERS, NO_TYPE, type ContactFilters } from "../lib/contact-list";
 import type { ContactListLead } from "../types/leads.types";
@@ -108,11 +110,11 @@ export function ContactListView({
   const closeEditor = () => setEditingId(null);
 
   const selects: { key: "reach" | "chat" | "area" | "source" | "added"; label: string; options: [string, string][] }[] = [
-    { key: "reach", label: "Any contact info", options: [["phone", "Has phone"], ["email", "Has email"], ["email_only", "Email only"], ["dnc", "Do not contact"]] },
-    { key: "chat", label: "Any chat status", options: [["started", "Chat started"], ["not_started", "No chat yet"]] },
-    { key: "area", label: "All areas", options: distinct(leads.map((lead) => lead.area)).map((value) => [value, value]) },
-    { key: "source", label: "All sources", options: distinct(leads.map((lead) => lead.inquiry_source)).map((value) => [value, value]) },
-    { key: "added", label: "Added any time", options: [["7", "Added in last 7 days"], ["30", "Added in last 30 days"]] },
+    { key: "reach", label: "Contact info", options: [["phone", "Has phone"], ["email", "Has email"], ["email_only", "Email only"], ["dnc", "Do not contact"]] },
+    { key: "chat", label: "Chat", options: [["started", "Chat started"], ["not_started", "No chat yet"]] },
+    { key: "area", label: "Area", options: distinct(leads.map((lead) => lead.area)).map((value) => [value, value]) },
+    { key: "source", label: "Source", options: distinct(leads.map((lead) => lead.inquiry_source)).map((value) => [value, value]) },
+    { key: "added", label: "Added", options: [["7", "Last 7 days"], ["30", "Last 30 days"]] },
   ];
 
   return (
@@ -144,18 +146,16 @@ export function ContactListView({
             ))}
         </div>
       </div>
-      <div className="contact-list-filters">
+      <div className="contact-list-filters contact-list-selects">
         {selects.filter(({ options }) => options.length > 0).map(({ key, label, options }) => (
-          <select
+          <PopoverSelect
             key={key}
-            value={filters[key]}
+            label={label}
+            value={filters[key] as string}
             className={filters[key] ? "on" : undefined}
-            aria-label={label}
-            onChange={(event) => setFilter(key, event.target.value as never)}
-          >
-            <option value="">{label}</option>
-            {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-          </select>
+            options={[["", "All"], ...options]}
+            onChange={(value) => setFilter(key, value as never)}
+          />
         ))}
         {isFiltered ? (
           <button type="button" className="leads-clear" onClick={() => setFilters(NO_FILTERS)}>Clear filters</button>
@@ -197,6 +197,7 @@ export function ContactListView({
               </th>
               <th scope="col">Name</th>
               <th scope="col">Type</th>
+              <th scope="col">Source</th>
               <th scope="col">Phone</th>
               <th scope="col">Email</th>
               <th scope="col">Property</th>
@@ -234,6 +235,7 @@ export function ContactListView({
                     {lead.conversation_id !== null && !lead.dnc ? <span className="leads-address">Chat started</span> : null}
                   </td>
                   <td>{lead.client_type || "—"}</td>
+                  <td>{lead.inquiry_source || "—"}</td>
                   <td>{lead.phone ? <a href={`tel:${lead.phone}`}>{lead.phone}</a> : "—"}</td>
                   <td>{lead.email ? <a href={`mailto:${lead.email}`}>{lead.email}</a> : "—"}</td>
                   <td>

@@ -211,9 +211,8 @@ describe("LeadPool dependent location filters", () => {
     fireEvent.change(screen.getByRole("spinbutton", { name: "Number of leads to select" }), {
       target: { value: "3" },
     });
-    fireEvent.change(screen.getByRole("combobox", { name: "Where to select leads from" }), {
-      target: { value: "last" },
-    });
+    fireEvent.click(screen.getByRole("button", { name: "from First leads" }));
+    fireEvent.click(screen.getByRole("option", { name: "Last leads" }));
     fireEvent.click(screen.getByRole("button", { name: "Apply selection" }));
 
     expect(screen.getByText("3 leads selected")).toBeTruthy();
@@ -223,9 +222,8 @@ describe("LeadPool dependent location filters", () => {
     fireEvent.change(screen.getByRole("spinbutton", { name: "Number of leads to select" }), {
       target: { value: "4" },
     });
-    fireEvent.change(screen.getByRole("combobox", { name: "Where to select leads from" }), {
-      target: { value: "random" },
-    });
+    fireEvent.click(screen.getByRole("button", { name: "from Last leads" }));
+    fireEvent.click(screen.getByRole("option", { name: "Random leads" }));
     fireEvent.click(screen.getByRole("button", { name: "Apply selection" }));
     expect(screen.getByText("4 leads selected")).toBeTruthy();
   });

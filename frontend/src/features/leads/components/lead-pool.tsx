@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState,useReducer } from "react";
 
+import { PopoverSelect } from "@/components/forms/popover-select";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 
@@ -1533,16 +1534,12 @@ useEffect(() => {
           onChange={(event) => setSelectionCount(event.target.value)}
           aria-label="Number of leads to select"
         />
-        <span>from</span>
-        <select
+        <PopoverSelect
+          label="from"
           value={selectionOrder}
-          onChange={(event) => setSelectionOrder(event.target.value as BulkSelectionOrder)}
-          aria-label="Where to select leads from"
-        >
-          <option value="first">First leads</option>
-          <option value="last">Last leads</option>
-          <option value="random">Random leads</option>
-        </select>
+          options={[["first", "First leads"], ["last", "Last leads"], ["random", "Random leads"]]}
+          onChange={setSelectionOrder}
+        />
         <button
           type="button"
           className="sms-button-secondary"

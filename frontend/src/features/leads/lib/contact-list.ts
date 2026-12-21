@@ -34,7 +34,7 @@ export function filterContacts(
   return leads.filter((lead) => {
     const text = [
       lead.owner_name, lead.phone, lead.email, lead.property_address,
-      lead.viewed_listing, lead.area, lead.briefing,
+      lead.viewed_listing, lead.area, lead.briefing, lead.inquiry_source,
     ].join(" ").toLowerCase();
     return terms.every((term) => text.includes(term))
       && (!filters.type || (lead.client_type || NO_TYPE) === filters.type)
