@@ -5,8 +5,12 @@ import { useEffect, useState } from "react";
 import { PopoverSelect } from "@/components/forms/popover-select";
 
 import { fetchContactList, openContactChat } from "../api/leads-api";
-import { contactsCsv, filterContacts, NO_FILTERS, NO_TYPE, type ContactFilters } from "../lib/contact-list";
+import {
+  contactsCsv, countBy, filterContacts, leadType, NO_FILTERS, NO_TYPE, type ContactFilters,
+} from "../lib/contact-list";
 import type { ContactListLead } from "../types/leads.types";
+import { CampaignAudienceDialog } from "./campaign-audience-dialog";
+import { ChipGroup } from "./chip-group";
 import { ContactEditPanel } from "./contact-edit-panel";
 
 type ContactListViewProps = {
@@ -48,6 +52,7 @@ export function ContactListView({
   const [filters, setFilters] = useState<ContactFilters>(NO_FILTERS);
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [isChoosingAudience, setIsChoosingAudience] = useState(false);
   const [isOpening, setIsOpening] = useState(false);
 
   useEffect(() => {
@@ -64,11 +69,7 @@ export function ContactListView({
   if (loaded?.name !== name) return <p className="sms-muted">Loading “{name}”…</p>;
   const leads = loaded.leads;
 
-  const counts = new Map<string, number>();
-  for (const lead of leads) {
-    const key = lead.client_type || NO_TYPE;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
+  const types = countBy(leads, leadType);
   const shown = filterContacts(leads, filters, loaded.at);
   // Actions only ever touch rows that are on screen.
   const chosen = shown.filter((lead) => selected.has(lead.id));
@@ -93,6 +94,12 @@ export function ContactListView({
     if ((event.target as HTMLElement).closest("a, button, input, .leads-select-cell")) return;
     if (window.getSelection()?.toString()) return;
     setEditingId(leadId);
+  }
+
+  function createCampaign(): void {
+    // Everyone in a campaign gets the same message, so it takes one lead type.
+    if (countBy(chosen, leadType).length > 1) setIsChoosingAudience(true);
+    else onCreateCampaign(chosen.map((lead) => lead.id));
   }
 
   async function openChat(lead: ContactListLead): Promise<void> {
@@ -120,7 +127,7 @@ export function ContactListView({
   return (
     <section className="contact-list" aria-label={`${name} leads`}>
       <p className="contact-list-note">
-        Click a name to text them in Follow-ups, or tick leads to create a campaign. These leads stay out of the Lead Pool, and AI replies are off.
+        Click a name to text them in Follow-ups, or tick leads to create a campaign. These leads stay out of the Lead Pool, and AI replies are off. A lead added to a campaign moves to the Campaigns tab.
       </p>
       <div className="contact-list-filters">
         <input
@@ -130,21 +137,12 @@ export function ContactListView({
           placeholder="Search name, phone, email or address"
           aria-label="Search this list"
         />
-        <div role="group" aria-label="Filter by lead type">
-          {[["", "All", leads.length] as const, ...[...counts].map(([key, count]) => [key, key, count] as const)]
-            .map(([value, label, count]) => (
-              <button
-                key={value || "all"}
-                type="button"
-                className={`leads-chip${filters.type === value ? " on" : ""}`}
-                aria-pressed={filters.type === value}
-                onClick={() => setFilter("type", value)}
-              >
-                {label}
-                <span className="leads-chip-count">{count}</span>
-              </button>
-            ))}
-        </div>
+        <ChipGroup
+          label="Filter by lead type"
+          value={filters.type}
+          options={[["", "All", leads.length], ...types.map(([key, count]) => [key, key, count] as const)]}
+          onChange={(value) => setFilter("type", value)}
+        />
       </div>
       <div className="contact-list-filters contact-list-selects">
         {selects.filter(({ options }) => options.length > 0).map(({ key, label, options }) => (
@@ -174,7 +172,7 @@ export function ContactListView({
               type="button"
               className="button"
               disabled={isDrafting}
-              onClick={() => onCreateCampaign(chosen.map((lead) => lead.id))}
+              onClick={createCampaign}
             >
               {isDrafting ? "Opening…" : "✦ Create campaign"}
             </button>
@@ -277,14 +275,29 @@ export function ContactListView({
             })}
           </tbody>
         </table>
-        {shown.length === 0 ? <p className="contact-list-note">No leads match.</p> : null}
+        {shown.length === 0 ? (
+          <p className="contact-list-note">
+            {leads.length === 0 ? "Every lead on this list is in a campaign. Find them in the Campaigns tab." : "No leads match."}
+          </p>
+        ) : null}
       </div>
+
+      {isChoosingAudience ? (
+        <CampaignAudienceDialog
+          leads={chosen}
+          onClose={() => setIsChoosingAudience(false)}
+          onConfirm={(leadIds) => {
+            setIsChoosingAudience(false);
+            onCreateCampaign(leadIds);
+          }}
+        />
+      ) : null}
 
       {editing ? (
         <ContactEditPanel
           key={editing.id}
           lead={editing}
-          types={[...counts.keys()].filter((value) => value !== NO_TYPE)}
+          types={types.map(([key]) => key).filter((value) => value !== NO_TYPE)}
           accessToken={accessToken}
           onClose={closeEditor}
           onSaved={() => {

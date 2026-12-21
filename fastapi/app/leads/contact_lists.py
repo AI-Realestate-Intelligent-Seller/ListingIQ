@@ -3,7 +3,8 @@
 A broker names the list when importing a file, so a list can hold leads from any
 source. The name lives in `Lead.source` as "list:<name>", which is what keeps
 these leads out of the pool, its counts and AI replies. The team can still pick
-them for a campaign.
+them for a campaign, which then holds them: like a pool lead, a listed lead is
+shown on its list or in its campaign, never both.
 
 `save` is the one way leads get into a list. It takes the same records the file
 importer produces, so another source (a webhook, say) only has to build them.
@@ -15,7 +16,7 @@ import json
 import re
 from datetime import datetime
 
-from sqlalchemy import func, not_, or_
+from sqlalchemy import case, func, not_, or_
 from sqlalchemy.orm import Session
 
 from ..models import Conversation, Lead, Message, User
@@ -50,8 +51,12 @@ def _leads(session: Session, user: User):
 
 
 def summaries(session: Session, user: User) -> list[dict]:
-    """Every list the brokerage has, with how many leads it holds."""
-    rows = (_leads(session, user).with_entities(Lead.source, func.count(Lead.id))
+    """Every list the brokerage has, with how many leads no campaign holds.
+
+    A list whose leads are all in campaigns still exists, with a count of 0.
+    """
+    available = func.count(case((Lead.campaign_id.is_(None), Lead.id)))
+    rows = (_leads(session, user).with_entities(Lead.source, available)
             .group_by(Lead.source).order_by(Lead.source).all())
     return [{'name': source[len(SOURCE_PREFIX):], 'count': count} for source, count in rows]
 
@@ -255,8 +260,9 @@ def save(session: Session, user: User, name: str, records: list[dict]) -> dict:
 
 
 def contacts(session: Session, user: User, name: str) -> list[dict]:
-    """One list's leads, newest first, with what the team needs to reach them."""
-    leads = (_leads(session, user).filter(Lead.source == SOURCE_PREFIX + name)
+    """One list's leads that no campaign holds, newest first."""
+    leads = (_leads(session, user)
+             .filter(Lead.source == SOURCE_PREFIX + name, Lead.campaign_id.is_(None))
              .order_by(Lead.created_at.desc(), Lead.id.desc()).all())
     # Someone may already have a thread that was not opened from this list.
     # Only threads with messages count: opening one to look is not a chat.

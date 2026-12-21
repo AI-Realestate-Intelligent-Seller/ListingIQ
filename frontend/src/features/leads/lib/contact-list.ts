@@ -3,6 +3,19 @@ import { toLocalDate } from "@/features/sms/lib/sms-format";
 import type { ContactListLead } from "../types/leads.types";
 
 export const NO_TYPE = "No type";
+export const NO_SOURCE = "No source";
+
+export const leadType = (lead: ContactListLead) => lead.client_type || NO_TYPE;
+export const leadSource = (lead: ContactListLead) => lead.inquiry_source || NO_SOURCE;
+
+/** How many leads share each value of `read`. */
+export function countBy(
+  leads: ContactListLead[], read: (lead: ContactListLead) => string,
+): [string, number][] {
+  const counts = new Map<string, number>();
+  for (const lead of leads) counts.set(read(lead), (counts.get(read(lead)) ?? 0) + 1);
+  return [...counts];
+}
 
 export type ContactFilters = {
   search: string;
@@ -37,7 +50,7 @@ export function filterContacts(
       lead.viewed_listing, lead.area, lead.briefing, lead.inquiry_source,
     ].join(" ").toLowerCase();
     return terms.every((term) => text.includes(term))
-      && (!filters.type || (lead.client_type || NO_TYPE) === filters.type)
+      && (!filters.type || leadType(lead) === filters.type)
       && (!filters.reach || REACH[filters.reach](lead))
       && (!filters.chat || (lead.conversation_id !== null) === (filters.chat === "started"))
       && (!filters.area || lead.area === filters.area)

@@ -101,6 +101,34 @@ it("selects only the leads that are shown", async () => {
   expect(onRemove).toHaveBeenCalledWith([expect.objectContaining({ id: 2 })]);
 });
 
+it("asks for one lead type, and optionally a source, when the selection is mixed", async () => {
+  vi.mocked(fetchContactList).mockResolvedValue({
+    name: "SpaceMatch",
+    leads: [
+      lead(1, { client_type: "Buyer", inquiry_source: "Zillow" }),
+      lead(2, { client_type: "Buyer", inquiry_source: "LoopNet" }),
+      lead(3, { client_type: "Seller", inquiry_source: "Zillow" }),
+    ],
+  });
+  const { onCreateCampaign } = renderList();
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Select all shown leads" }));
+  fireEvent.click(screen.getByRole("button", { name: /Create campaign/ }));
+  expect(onCreateCampaign).not.toHaveBeenCalled();
+
+  const dialog = within(screen.getByRole("dialog", { name: "Who is this campaign for?" }));
+  expect((dialog.getByRole("button", { name: "Create campaign" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(dialog.getByRole("button", { name: /Buyer/ }));
+  expect(dialog.getByRole("button", { name: "Create campaign for 2 leads" })).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: /LoopNet/ }));
+  expect(dialog.getByText("The other 2 selected leads stay on this list.")).toBeTruthy();
+  // Changing the type starts the source choice again.
+  fireEvent.click(dialog.getByRole("button", { name: /Seller/ }));
+  expect(dialog.queryByRole("group", { name: "Source" })).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: "Create campaign for 1 lead" }));
+  expect(onCreateCampaign).toHaveBeenCalledWith([3]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 it("opens the lead's Follow-ups thread from the name", async () => {
   vi.mocked(openContactChat).mockResolvedValue({ conversation_id: 9 });
   const { onOpenConversation } = renderList();

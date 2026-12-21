@@ -68,7 +68,7 @@
 
 .contact-list-note { margin: 12px 0; color: var(--muted); font-size: 12.5px; }
 .contact-list-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
-.contact-list-filters > [role="group"] { display: flex; flex-wrap: wrap; gap: 6px; }
+.leads-chip-group { display: flex; flex-wrap: wrap; gap: 6px; }
 .contact-list-filters input { min-width: 260px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--white); font: inherit; font-size: 13px; }
 .contact-list td a { color: var(--blue); }
 .contact-list tbody tr { cursor: pointer; }
@@ -89,6 +89,8 @@
   .contact-list-filters input { width: 100%; min-width: 0; }
 }
 .contact-edit { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.campaign-audience h3 { margin: 18px 0 8px; font-size: 12px; }
+.campaign-audience p { margin: 12px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .contact-list-briefing { display: -webkit-box; max-width: 320px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
 .leads-unreachable-export { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; padding: 12px 14px; border: 1px solid #d4e2dc; border-radius: 10px; background: #f4f9f7; }

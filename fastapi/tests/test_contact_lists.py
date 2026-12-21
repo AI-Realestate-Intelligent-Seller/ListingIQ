@@ -168,10 +168,24 @@ def test_a_campaign_reaches_listed_leads_and_leaves_the_ai_off(client, broker, s
     assert len(threads) == 3
     assert {(row.ai_enabled, row.handled_by, row.next_followup_at) for row in threads} == {(False, 'broker', None)}
 
-    # Still on their list, and not texted by a second campaign.
-    assert len(listed(client, broker)) == 4
+    # The campaign holds them now, and a second one cannot text them.
+    assert set(listed(client, broker)) == {'Emma Mail'}
     with pytest.raises(ValueError, match='Already has a chat'):
         campaign_service.create_draft(session, owner, [leads['Jake White']['id']])
+
+
+def test_a_draft_takes_leads_off_their_list_until_it_is_discarded(client, broker, session):
+    import_to(client, broker, csv_file([ROWS[0]]))
+    jake = listed(client, broker)['Jake White']['id']
+    draft = client.post('/api/v1/campaigns/draft', headers=broker, json={'lead_ids': [jake]}).json()['campaign']
+    assert listed(client, broker) == {}
+    # The list itself stays, and importing the file again does not free the lead.
+    assert import_to(client, broker, csv_file([ROWS[0]])).json()['created'] == 0
+    assert pool(client, broker)['contact_lists'] == [{'name': 'SpaceMatch', 'count': 0}]
+
+    assert client.delete(f"/api/v1/campaigns/{draft['id']}", headers=broker).status_code < 300
+    assert set(listed(client, broker)) == {'Jake White'}
+    assert pool(client, broker)['contact_lists'] == [{'name': 'SpaceMatch', 'count': 1}]
 
 
 def test_a_campaign_shows_and_filters_client_types(client, broker, session):
