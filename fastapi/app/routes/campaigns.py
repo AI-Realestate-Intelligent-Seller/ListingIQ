@@ -381,6 +381,7 @@ def campaign_detail(campaign_id: int,
                     preview_page: int = Query(1, ge=1),
                     signal: list[str] = Query(default=[]),
                     no_signal: bool = False,
+                    client_type: str | None = None,
                     main_signal: str | None = None,
                     area: str | None = None,
                     search: str | None = None,
@@ -393,7 +394,8 @@ def campaign_detail(campaign_id: int,
         return campaign_service.detail(
             session, current_user, campaign, preview_page=preview_page,
             filters={'signals': signal, 'no_signal': no_signal,
-                     'main_signal': main_signal, 'area': area, 'search': search},
+                     'client_type': client_type, 'main_signal': main_signal,
+                     'area': area, 'search': search},
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
@@ -442,6 +444,7 @@ def preview_campaign(campaign_id: int,
                      preview_page: int = Query(1, ge=1),
                      signal: list[str] = Query(default=[]),
                      no_signal: bool = False,
+                     client_type: str | None = None,
                      main_signal: str | None = None,
                      area: str | None = None,
                      search: str | None = None,
@@ -454,7 +457,8 @@ def preview_campaign(campaign_id: int,
         return campaign_service.preview(
             session, current_user, campaign, page=preview_page,
             filters={'signals': signal, 'no_signal': no_signal,
-                     'main_signal': main_signal, 'area': area, 'search': search},
+                     'client_type': client_type, 'main_signal': main_signal,
+                     'area': area, 'search': search},
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
@@ -465,6 +469,7 @@ def assign_main_signal(campaign_id: int, payload: CampaignMainSignalRequest,
                        preview_page: int = Query(1, ge=1),
                        signal: list[str] = Query(default=[]),
                        no_signal: bool = False,
+                       client_type: str | None = None,
                        main_signal: str | None = None,
                        area: str | None = None,
                        search: str | None = None,
@@ -483,7 +488,8 @@ def assign_main_signal(campaign_id: int, payload: CampaignMainSignalRequest,
     return {'result': result, 'campaign': campaign_service.detail(
         session, current_user, campaign, preview_page=preview_page,
         filters={'signals': signal, 'no_signal': no_signal,
-                 'main_signal': main_signal, 'area': area, 'search': search},
+                 'client_type': client_type, 'main_signal': main_signal,
+                 'area': area, 'search': search},
     )}
 
 
@@ -492,6 +498,7 @@ def remove_recipients(campaign_id: int, payload: CampaignRemoveRecipientsRequest
                       preview_page: int = Query(1, ge=1),
                       signal: list[str] = Query(default=[]),
                       no_signal: bool = False,
+                      client_type: str | None = None,
                       main_signal: str | None = None,
                       area: str | None = None,
                       search: str | None = None,
@@ -509,7 +516,8 @@ def remove_recipients(campaign_id: int, payload: CampaignRemoveRecipientsRequest
     return {'result': result, 'campaign': campaign_service.detail(
         session, current_user, campaign, preview_page=preview_page,
         filters={'signals': signal, 'no_signal': no_signal,
-                 'main_signal': main_signal, 'area': area, 'search': search},
+                 'client_type': client_type, 'main_signal': main_signal,
+                 'area': area, 'search': search},
     )}
 
 

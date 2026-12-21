@@ -266,12 +266,15 @@
   border-radius: 11px; background: var(--white); box-shadow: 0 12px 30px rgba(20,40,35,.14);
 }
 .campaign-filter-popover input:not([type="checkbox"]),
-.campaign-filter-popover select,
 .campaign-bulk-bar select {
   min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--white); color: var(--ink); font: inherit; font-size: 12px;
 }
 .campaign-filter-popover label { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+.campaign-client-type { border-color: #bcd6f5; background: #eaf3fe; color: #1d4f8c; }
+.campaign-filter-pills { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; max-height: 170px; margin: 0; padding: 0; border: 0; overflow-y: auto; }
+.campaign-filter-popover .campaign-filter-pills button { padding: 5px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+.campaign-filter-popover .campaign-filter-pills button[aria-pressed="true"] { border-color: var(--blue); background: var(--blue); color: #fff; }
 .campaign-filter-actions { display: flex; align-items: center; justify-content: flex-end; gap: 7px; min-height: 30px; }
 .campaign-filter-actions > span:first-child { margin-right: auto; }
 .campaign-filter-popover button,
@@ -373,5 +376,4 @@
   .campaign-reason-table thead th:first-child { width: 32%; }
   .campaign-reason-row-actions { align-items: stretch; flex-direction: column; }
   .campaign-reason-row-actions > span { margin-right: 0; }
-  .campaign-filter-popover { right: auto; left: 0; }
 }

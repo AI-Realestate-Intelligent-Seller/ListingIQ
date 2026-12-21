@@ -902,6 +902,11 @@ def _filtered_members_query(session: Session, user: User, campaign: Campaign,
         padded = ',' + func.coalesce(Lead.signals, '') + ','
         for key in SIGNALS:
             query = query.filter(~padded.like(f'%,{key},%'))
+    client_type = str(filters.get('client_type') or '').strip()
+    if client_type:
+        types = contact_lists.client_types(_members_query(session, user, campaign))
+        query = query.filter(Lead.id.in_(
+            [lead_id for lead_id, kind in types.items() if kind == client_type]))
     main_signal = str(filters.get('main_signal') or '').strip()
     if main_signal:
         if main_signal not in SIGNALS:
@@ -1236,6 +1241,7 @@ def _row(lead: Lead, text: str, **extra) -> dict:
     row = dict(serialize(lead))
     row.update({
         'lead_id': lead.id,
+        'client_type': contact_lists.client_type(lead),
         'text': text,
         'is_long': len(text) > message_template.LONG_MESSAGE_CHARS,
         'replied': False,
@@ -1465,6 +1471,8 @@ def preview(session: Session, user: User, campaign: Campaign,
     groups, unresolved_count, needs_review_count, signal_options = reason_group_summary(
         session, user, campaign, reason_context,
     )
+    client_types = sorted(set(contact_lists.client_types(
+        _members_query(session, user, campaign)).values()))
 
     if campaign.status == 'sent':
         sent_rows, missed_rows = _sent_view(session, user, campaign, people)
@@ -1480,6 +1488,7 @@ def preview(session: Session, user: User, campaign: Campaign,
             'needs_review_count': needs_review_count,
             'reason_groups': groups,
             'signal_options': signal_options,
+            'client_types': client_types,
             'template_error': '',
             'tokens': message_template.TOKEN_HELP,
         }
@@ -1519,6 +1528,7 @@ def preview(session: Session, user: User, campaign: Campaign,
             'needs_review_count': needs_review_count,
             'reason_groups': groups,
             'signal_options': signal_options,
+            'client_types': client_types,
             'template_error': '',
             'tokens': message_template.TOKEN_HELP,
         }
@@ -1579,6 +1589,7 @@ def preview(session: Session, user: User, campaign: Campaign,
         'needs_review_count': needs_review_count,
         'reason_groups': groups,
         'signal_options': signal_options,
+        'client_types': client_types,
         'template_error': error,
         'tokens': message_template.TOKEN_HELP,
     }

@@ -77,6 +77,18 @@ def _details(lead: Lead) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def client_type(lead: Lead) -> str | None:
+    """What a listed lead is (Buyer, Seller...); None for every other lead."""
+    return _details(lead).get('client_type') or None if is_listed(lead) else None
+
+
+def client_types(leads) -> dict[int, str]:
+    """The client type of each listed lead in a Lead query, by lead ID."""
+    typed = {lead.id: client_type(lead) for lead in leads.filter(listed_filter())
+             .with_entities(Lead.id, Lead.source, Lead.details)}
+    return {lead_id: kind for lead_id, kind in typed.items() if kind}
+
+
 def _identity(phone: str | None, address: str | None, details: dict) -> tuple[str, str] | None:
     """Who a record is: the source's own ID, else phone, else email, else address.
 

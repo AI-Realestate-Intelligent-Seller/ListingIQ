@@ -174,6 +174,38 @@ def test_a_campaign_reaches_listed_leads_and_leaves_the_ai_off(client, broker, s
         campaign_service.create_draft(session, owner, [leads['Jake White']['id']])
 
 
+def test_a_campaign_shows_and_filters_client_types(client, broker, session):
+    import_to(client, broker, csv_file(ROWS))
+    leads = listed(client, broker)
+    # A corrected type counts, not the one in the file.
+    client.patch(f"{LEADS}/contact-list/{leads['Bea Stone']['id']}", headers=broker, json={'client_type': 'Buyer'})
+    owner = session.query(User).filter(User.email == EMAIL).one()
+    campaign, _ = campaign_service.create_draft(session, owner, [lead['id'] for lead in leads.values()])
+    url = f'/api/v1/campaigns/{campaign.id}'
+
+    preview = client.get(url, headers=broker).json()['preview']
+    assert preview['client_types'] == ['Buyer', 'Seller']
+    assert {row['owner_name']: row['client_type'] for row in preview['recipients']} == {
+        'Jake White': 'Buyer', 'Bea Stone': 'Buyer', 'Sam Oak': 'Seller'}
+    # Types are not signals: reasons are still grouped by real signals only.
+    assert preview['signal_options'] == []
+
+    def shown(**params):
+        page = client.get(url, headers=broker, params=params).json()['preview']
+        assert page['client_types'] == ['Buyer', 'Seller']
+        return {row['owner_name'] for row in page['recipients']}
+
+    assert shown(client_type='Buyer') == {'Jake White', 'Bea Stone'}
+    assert shown(client_type='Seller') == {'Sam Oak'}
+    assert shown(client_type='Pending') == set()
+
+    # "Select all filtered" acts on that type only.
+    removed = client.post(f'{url}/recipients/remove', headers=broker, json={
+        'selection': {'mode': 'filtered', 'filters': {'client_type': 'Buyer'}}}).json()
+    assert removed['result']['removed_contacts'] == 2
+    assert [row['owner_name'] for row in removed['campaign']['preview']['recipients']] == ['Sam Oak']
+
+
 def test_ai_never_answers_a_listed_lead(client, broker, session, monkeypatch):
     monkeypatch.setattr(sms_service, 'send_and_store_message',
                         lambda *args, **kwargs: pytest.fail('the AI replied'))

@@ -19,6 +19,7 @@ function campaignPreviewParams(previewPage: number, filters: CampaignFilters): U
   const params = new URLSearchParams({ preview_page: String(previewPage) });
   for (const value of filters.signals ?? []) params.append("signal", value);
   if (filters.no_signal) params.set("no_signal", "true");
+  if (filters.client_type) params.set("client_type", filters.client_type);
   if (filters.main_signal) params.set("main_signal", filters.main_signal);
   if (filters.area) params.set("area", filters.area);
   if (filters.search) params.set("search", filters.search);

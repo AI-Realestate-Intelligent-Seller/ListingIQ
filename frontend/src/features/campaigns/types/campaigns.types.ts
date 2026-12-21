@@ -98,6 +98,8 @@ export type CampaignRecipient = {
   area: string | null;
   /** Same shape the Lead Pool table renders. */
   signals: { key: string; label: string }[];
+  /** Buyer, Seller… for a lead from a contact list. */
+  client_type: string | null;
   main_signal: string | null;
   main_signal_basis: "single_signal" | "source_verified" | "broker_selected" | null;
   reason_source: "legacy" | "confirmed_group" | "vendor" | "catalog" | "needs_review" | null;
@@ -134,6 +136,8 @@ export type CampaignPreview = {
   reason_groups: CampaignReasonGroup[];
   /** Every valid Lead.signals category represented anywhere in this campaign. */
   signal_options: { key: string; label: string }[];
+  /** Every client type in this campaign, from its contact-list leads. */
+  client_types: string[];
   /** Set when the template will not render; Send stays disabled while it is. */
   template_error: string;
   /** Placeholder name → what it becomes, for the token help beside the editor. */
@@ -151,6 +155,7 @@ export type CampaignReasonGroup = {
 export type CampaignFilters = {
   signals?: string[];
   no_signal?: boolean;
+  client_type?: string;
   main_signal?: string;
   area?: string;
   search?: string;

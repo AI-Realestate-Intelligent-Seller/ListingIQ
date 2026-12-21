@@ -718,18 +718,27 @@ export function CampaignComposer({
                     disabled={filterAction !== null}
                     onChange={(event) => setFilterDraft({ ...filterDraft, area: event.target.value })}
                   />
-                  <select
-                    aria-label="Filter by signal"
-                    value={filterDraft.signals?.[0] ?? ""}
-                    disabled={filterAction !== null}
-                    onChange={(event) => setFilterDraft({
-                      ...filterDraft,
-                      signals: event.target.value ? [event.target.value] : [],
-                    })}
-                  >
-                    <option value="">All signals</option>
-                    {signalOptions.map((signal) => <option key={signal.key} value={signal.key}>{signal.label}</option>)}
-                  </select>
+                  {preview.client_types.length + signalOptions.length > 0 ? (
+                    <fieldset className="campaign-filter-pills" aria-label="Filter by signal" disabled={filterAction !== null}>
+                      {preview.client_types.map((type) => (
+                        <FilterPill
+                          key={type}
+                          label={type}
+                          isType
+                          active={filterDraft.client_type === type}
+                          onToggle={(active) => setFilterDraft({ ...filterDraft, client_type: active ? type : undefined })}
+                        />
+                      ))}
+                      {signalOptions.map((signal) => (
+                        <FilterPill
+                          key={signal.key}
+                          label={signal.label}
+                          active={filterDraft.signals?.[0] === signal.key}
+                          onToggle={(active) => setFilterDraft({ ...filterDraft, signals: active ? [signal.key] : [] })}
+                        />
+                      ))}
+                    </fieldset>
+                  ) : null}
                   <label><input type="checkbox" checked={Boolean(filterDraft.no_signal)} disabled={filterAction !== null} onChange={(event) => setFilterDraft({ ...filterDraft, no_signal: event.target.checked })} /> No signal</label>
                   <div className="campaign-filter-actions">
                     {filterAction ? (
@@ -801,13 +810,11 @@ export function CampaignComposer({
                     </th>
                     <td>
                       <span className="leads-signals">
-                        {item.signals.length === 0 ? (
-                          <span className="leads-none">—</span>
-                        ) : (
-                          item.signals.map((signal) => (
-                            <span key={signal.key} className="leads-signal">{signal.label}</span>
-                          ))
-                        )}
+                        {item.client_type ? <span className="leads-signal campaign-client-type">{item.client_type}</span> : null}
+                        {item.signals.map((signal) => (
+                          <span key={signal.key} className="leads-signal">{signal.label}</span>
+                        ))}
+                        {!item.client_type && item.signals.length === 0 ? <span className="leads-none">—</span> : null}
                       </span>
                     </td>
                     <td className="leads-numeric">{item.score}</td>
@@ -887,5 +894,24 @@ export function CampaignComposer({
         }}
       />
     </section>
+  );
+}
+
+type FilterPillProps = {
+  label: string;
+  active: boolean;
+  /** Client types carry the same colour here as in the table. */
+  isType?: boolean;
+  onToggle: (active: boolean) => void;
+};
+
+function FilterPill({ label, active, isType, onToggle }: FilterPillProps) {
+  return (
+    <button
+      type="button"
+      className={`leads-signal${isType ? " campaign-client-type" : ""}`}
+      aria-pressed={active}
+      onClick={() => onToggle(!active)}
+    >{label}</button>
   );
 }

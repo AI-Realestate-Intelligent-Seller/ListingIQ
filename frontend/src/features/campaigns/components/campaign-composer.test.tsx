@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CampaignDetail, CampaignRecipient } from "../types/campaigns.types";
@@ -31,6 +31,7 @@ function recipient(id: number): CampaignRecipient {
     property_address: `${id} Main St`,
     area: "Chicago",
     signals: [],
+    client_type: null,
     main_signal: null,
     main_signal_basis: null,
     reason_source: "catalog",
@@ -83,6 +84,7 @@ describe("CampaignComposer recipient pagination", () => {
       needs_review_count: 0,
       reason_groups: [],
       signal_options: [],
+      client_types: [],
         template_error: "",
         tokens: { owner_name: "Owner" },
       },
@@ -161,6 +163,7 @@ describe("CampaignComposer recipient pagination", () => {
       needs_review_count: 0,
       reason_groups: [],
       signal_options: [],
+      client_types: [],
         template_error: "",
         tokens: { owner_name: "Owner" },
       },
@@ -215,6 +218,7 @@ describe("CampaignComposer recipient pagination", () => {
         campaign_id: 9,
         recipients: [{
           ...recipient(1),
+          client_type: "Buyer",
           signals: [{ key: "expired", label: "Expired" }],
           main_signal: "expired",
           main_signal_basis: "single_signal",
@@ -230,6 +234,7 @@ describe("CampaignComposer recipient pagination", () => {
           { key: "expired", label: "Expired", count: 1, reason: "", confirmed: false },
           { key: "high_equity", label: "High Equity", count: 1, reason: "Equity reason", confirmed: true },
         ],
+        client_types: ["Buyer", "Seller"],
         signal_options: [
           { key: "expired", label: "Expired" },
           { key: "high_equity", label: "High Equity" },
@@ -323,14 +328,24 @@ describe("CampaignComposer recipient pagination", () => {
     expect(await screen.findByText("AI could not be reached. Retry Suggest with AI.")).toBeTruthy();
     expect((screen.getByLabelText("High Equity suggested reason") as HTMLTextAreaElement).value).toBe("Equity reason");
 
+    expect(screen.getByText("Buyer", { selector: "td span" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Filter campaign recipients" }));
     expect(screen.getByLabelText("Search owners or properties")).toBeTruthy();
     expect(screen.getByLabelText("Filter area or ZIP")).toBeTruthy();
-    expect(screen.getByRole("option", { name: "High Equity" })).toBeTruthy();
+    const pills = within(screen.getByRole("group", { name: "Filter by signal" }));
+    const buyer = pills.getByRole("button", { name: "Buyer" });
+    fireEvent.click(buyer);
+    fireEvent.click(pills.getByRole("button", { name: "Seller" }));
+    expect(buyer.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(buyer);
+    fireEvent.click(pills.getByRole("button", { name: "High Equity" }));
     expect(screen.queryByText("Needs Main Signal")).toBeNull();
 
     vi.mocked(fetchCampaign).mockImplementation(() => new Promise(() => {}));
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(fetchCampaign).toHaveBeenLastCalledWith(
+      9, "token", undefined, 1, { client_type: "Buyer", signals: ["high_equity"] },
+    );
     expect(screen.getByText("Applying…").closest('[role="status"]')).toBeTruthy();
     expect((screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Clear" }) as HTMLButtonElement).disabled).toBe(true);
@@ -401,6 +416,7 @@ describe("CampaignComposer recipient pagination", () => {
           { key: "absentee_owner", label: "Absentee Owner", count: 1, reason: "Absentee reason", confirmed: true },
           { key: "high_equity", label: "High Equity", count: 1, reason: "Equity reason", confirmed: true },
         ],
+        client_types: [],
         signal_options: [
           { key: "expired", label: "Expired" },
           { key: "absentee_owner", label: "Absentee Owner" },

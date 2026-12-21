@@ -442,6 +442,7 @@ class CampaignUpdateRequest(BaseModel):
 class CampaignRecipientFilters(BaseModel):
     signals: List[str] = []
     no_signal: bool = False
+    client_type: Optional[str] = Field(None, max_length=60)
     main_signal: Optional[str] = Field(None, max_length=64)
     area: Optional[str] = Field(None, max_length=120)
     search: Optional[str] = Field(None, max_length=200)
@@ -503,6 +504,8 @@ class CampaignRecipient(BaseModel):
     property_address: Optional[str]
     area: Optional[str] = None
     signals: List[dict] = []
+    # Buyer, Seller... for a lead from a contact list.
+    client_type: Optional[str] = None
     main_signal: Optional[str] = None
     main_signal_basis: Optional[str] = None
     reason_source: Optional[str] = None
@@ -536,6 +539,7 @@ class CampaignPreview(BaseModel):
     needs_review_count: int = 0
     reason_groups: List[dict] = []
     signal_options: List[dict] = []
+    client_types: List[str] = []
     # Set when the template will not render; the composer shows it and blocks Send.
     template_error: str = ''
     tokens: dict = {}
