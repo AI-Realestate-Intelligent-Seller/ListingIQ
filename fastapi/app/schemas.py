@@ -312,6 +312,16 @@ class LeadCampaignRequest(BaseModel):
     # Optional: when blank, each lead's own signals supply the reason.
     outreach_reason: Optional[str] = Field(None, max_length=300)
 
+class ContactListLeadUpdate(BaseModel):
+    """Corrections to one lead on a contact list. Only the fields sent change."""
+    owner_name: Optional[str] = Field(None, max_length=255)
+    phone: Optional[str] = Field(None, max_length=50)
+    email: Optional[str] = Field(None, max_length=255)
+    client_type: Optional[str] = Field(None, max_length=60)
+    property_address: Optional[str] = Field(None, max_length=500)
+    area: Optional[str] = Field(None, max_length=120)
+    briefing: Optional[str] = Field(None, max_length=4000)
+
 class LeadIndividualMessageRequest(BaseModel):
     """Text one lead directly from the Lead Pool, outside any campaign batch.
 

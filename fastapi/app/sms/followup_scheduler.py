@@ -34,6 +34,9 @@ def _has_inbound(session, conversation: Conversation) -> bool:
 
 def schedule_initial_followup(session, conversation: Conversation, now: datetime | None = None) -> None:
     """Start a fresh cadence after a successful campaign outreach."""
+    if not conversation.ai_enabled:
+        # The AI writes the follow-ups, so a thread a person handles gets none.
+        return
     campaign = session.get(Campaign, conversation.campaign_id) if conversation.campaign_id else None
     if campaign is not None and campaign.followup_enabled is False:
         return

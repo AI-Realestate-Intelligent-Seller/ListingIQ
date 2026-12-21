@@ -14,6 +14,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from .. import cache
+from ..leads import contact_lists
 from ..logger import get_logger
 from ..models import Conversation, Lead, Message, User
 from ..tenancy import brokerage_user_ids
@@ -216,6 +217,14 @@ def _build_conversation_list(session: Session, current_user: User) -> list[dict]
             for conversation in conversations]
 
 
+def _refuse_ai_for_contact_list(session: Session, user: User, contact: str) -> None:
+    if contact_lists.is_direct_contact(session, contact, user):
+        raise HTTPException(
+            status_code=409,
+            detail='This lead is on a contact list, so the AI stays off. Message them yourself.',
+        )
+
+
 @router.post('/conversations', response_model=SmsConversationCreated, status_code=201)
 def create_conversation(
     payload: SmsConversationCreate,
@@ -225,6 +234,8 @@ def create_conversation(
     """Start a Bobbie outreach thread for a phone number, owned by this broker."""
     _require_sms_access(current_user)
     contact = payload.contact.strip()
+    if payload.ai_enabled:
+        _refuse_ai_for_contact_list(session, current_user, contact)
 
     existing = (session.query(Conversation)
                 .filter(Conversation.contact == contact,
@@ -338,6 +349,7 @@ def set_handover(
     if target == 'broker':
         service.hand_to_broker(session, conversation)
     else:
+        _refuse_ai_for_contact_list(session, current_user, conversation.contact)
         service.hand_to_bobbie(session, conversation)
     return _serialize(session, conversation)
 
@@ -349,6 +361,8 @@ def update_conversation(conversation_id: int, payload: SmsConversationUpdate,
     _require_sms_access(current_user)
     conversation = _owned_conversation(session, conversation_id, current_user)
     updates = {key: value for key, value in payload.dict(exclude_unset=True).items() if value is not None}
+    if updates.get('ai_enabled'):
+        _refuse_ai_for_contact_list(session, current_user, conversation.contact)
     if 'ai_enabled' in updates:
         # Toggling autopilot is a handover, so ownership must move with it.
         updates['handled_by'] = 'bobbie' if updates['ai_enabled'] else 'broker'

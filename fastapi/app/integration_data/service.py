@@ -7,11 +7,12 @@ import uuid
 from collections import defaultdict
 from datetime import datetime
 
-from sqlalchemy import update
+from sqlalchemy import not_, update
 
 from ..batchdata import models as bd
 from ..batchdata.service import property_table_row
 from ..dealmachine import models as dm
+from ..leads import contact_lists
 from ..leads.address import canonical
 from ..leads.catalog import SIGNALS, normalize_signal
 from ..leads.importer import normalize_phone, score_lead
@@ -544,7 +545,7 @@ def preview_distribution(db, payload):
     existing_keys = (
         {
             property_key(lead.property_address)
-            for lead in db.query(Lead).all()
+            for lead in db.query(Lead).filter(not_(contact_lists.listed_filter())).all()
             if lead.property_address
         }
         if payload.mode == "live"

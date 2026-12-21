@@ -1,7 +1,9 @@
-import { getBlob, getJson, postFile, postForm, postJson } from "@/lib/api/http-client";
+import { getBlob, getJson, patchJson, postFile, postForm, postJson } from "@/lib/api/http-client";
 import { loadQueryWithProgress, type QueryProgress } from "@/lib/api/query-progress";
 
 import type {
+  ContactListEdit,
+  ContactListLead,
   ImportPreview,
   LeadDetail,
   LeadHistory,
@@ -70,6 +72,32 @@ export function exportLeadPool(
   return getBlob(`${LEADS}/export?${suffix}`, accessToken);
 }
 
+/** The leads on one named contact list. */
+export function fetchContactList(
+  name: string,
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<{ name: string; leads: ContactListLead[] }> {
+  return getJson(`${LEADS}/contact-list?${new URLSearchParams({ name })}`, accessToken, signal);
+}
+
+/** Correct a contact-list lead. Only the fields given change. */
+export function updateContact(
+  leadId: number,
+  changes: ContactListEdit,
+  accessToken: string,
+): Promise<ContactListLead> {
+  return patchJson(`${LEADS}/contact-list/${leadId}`, changes, accessToken);
+}
+
+/** The text thread for a contact-list lead, created if needed. Sends nothing. */
+export function openContactChat(
+  leadId: number,
+  accessToken: string,
+): Promise<{ conversation_id: number }> {
+  return postJson(`${LEADS}/contact-list/${leadId}/chat`, {}, accessToken);
+}
+
 /** One lead in full, for the details drawer. */
 export function fetchLead(
   leadId: number,
@@ -94,16 +122,17 @@ export function previewImport(file: File, accessToken: string): Promise<ImportPr
   return postFile<ImportPreview>(`${LEADS}/preview`, file, accessToken);
 }
 
-/** Re-run the dry run on the staged file with a different column mapping. */
+/** Re-run the dry run on the staged file with a different mapping or destination. */
 export function repreviewImport(
   token: string,
   mapping: Record<string, string>,
   sheet: string,
+  contactList: boolean,
   accessToken: string,
 ): Promise<ImportPreview> {
   return postForm<ImportPreview>(
     `${LEADS}/preview`,
-    { token, mapping: JSON.stringify(mapping), sheet },
+    { token, mapping: JSON.stringify(mapping), sheet, contact_list: String(contactList) },
     accessToken,
   );
 }
@@ -114,7 +143,7 @@ export function repreviewImport(
  */
 export function importLeads(
   token: string,
-  options: { limit: number; mapping: Record<string, string>; sheet: string },
+  options: { limit: number; mapping: Record<string, string>; sheet: string; listName: string },
   accessToken: string,
 ): Promise<LeadImportResult> {
   return postForm<LeadImportResult>(
@@ -124,6 +153,7 @@ export function importLeads(
       limit: String(options.limit),
       mapping: JSON.stringify(options.mapping),
       sheet: options.sheet,
+      list_name: options.listName,
     },
     accessToken,
   );

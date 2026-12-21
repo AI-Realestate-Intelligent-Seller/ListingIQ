@@ -45,6 +45,7 @@ const SOURCE_LABELS: Record<string, string> = {
 
 function sourceLabel(source: string | null): string {
   if (!source) return "an unknown source";
+  if (source.startsWith("list:")) return `the “${source.slice(5)}” list`;
   return SOURCE_LABELS[source] ?? source.replace(/_/g, " ");
 }
 

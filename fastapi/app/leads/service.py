@@ -21,6 +21,7 @@ from ..models import (Campaign, Conversation, Lead, LeadEvent, Message, Outbound
                       User)
 from ..tenancy import brokerage_user_ids, session_cache
 from . import address as address_key
+from . import contact_lists
 from .catalog import SIGNALS, signal_label
 from .importer import crm_tag_signals, normalize_phone, parse_upload, score_lead
 from .location import STATE_LABELS, Location, parse as parse_location
@@ -145,6 +146,8 @@ def lead_details(lead: Lead) -> dict:
     parsed.pop('_phone_numbers', None)
     parsed.pop('_campaign_original', None)
     parsed.pop('_parent_lead_id', None)
+    parsed.pop(contact_lists.EDITS, None)
+    parsed.pop(contact_lists.FILE_IDENTITY, None)
     return parsed
 
 
@@ -270,6 +273,8 @@ NON_MOBILE_STAGE = 'not_mobile'
 # were never looked up. Shown beside Not mobile, and campaignable with a warning.
 MAYBE_MOBILE_STAGE = 'maybe_mobile'
 NO_ADDRESS_STAGE = 'no_address'
+# On a named contact list: the team calls or emails these, never a campaign.
+DIRECT_CONTACT_STAGE = 'direct_contact'
 AMBIGUOUS_LINE_TYPES = frozenset({'fixed line or mobile'})
 # The two stages the Lead Pool's Unreachable view is made of. Neither can be
 # texted as it stands, so both are kept out of the workable pool rather than
@@ -331,6 +336,9 @@ def derive_stage(lead: Lead, now: datetime | None = None) -> str:
     """Where this lead stands with us, in strict precedence."""
     if lead.dnc:
         return 'dnc'
+    if contact_lists.is_listed(lead):
+        # Before the thread check: a chat with a listed lead is not a campaign.
+        return DIRECT_CONTACT_STAGE
     if lead.conversation_id is not None:
         return 'in_campaign'
     if not lead.phone:
@@ -504,7 +512,7 @@ def _pool_leads(session: Session, user: User) -> list[Lead]:
     if key not in cache:
         rows = (session.query(Lead)
                 .filter(Lead.user_id.in_(brokerage_user_ids(session, user)),
-                        Lead.campaign_id.is_(None),
+                        Lead.campaign_id.is_(None), not_(contact_lists.listed_filter()),
                         pool_textable_filter(), pool_addressable_filter()).all())
         contacted = contacted_phone_keys(session, user)
         cache[key] = [lead for lead in rows if not is_contacted_owner(lead, contacted)]
@@ -522,7 +530,8 @@ def unreachable_leads(session: Session, user: User) -> list[Lead]:
     if key not in cache:
         rows = (session.query(Lead)
                 .filter(Lead.user_id.in_(brokerage_user_ids(session, user)),
-                        Lead.campaign_id.is_(None), unreachable_filter()).all())
+                        Lead.campaign_id.is_(None), not_(contact_lists.listed_filter()),
+                        unreachable_filter()).all())
         contacted = contacted_phone_keys(session, user)
         # An owner already in conversation is not unreachable, just done with.
         cache[key] = [lead for lead in rows if not is_contacted_owner(lead, contacted)]
@@ -658,7 +667,7 @@ def list_leads(session: Session, user: User, search: str = '', signals: list[str
     # them instead of showing nothing.
     query = (session.query(Lead)
              .filter(Lead.user_id.in_(brokerage_user_ids(session, user)),
-                     Lead.campaign_id.is_(None)))
+                     Lead.campaign_id.is_(None), not_(contact_lists.listed_filter())))
     if stage in UNREACHABLE_STAGES:
         query = query.filter(unreachable_filter())
     else:
@@ -836,15 +845,49 @@ def facets(session: Session, user: User) -> dict:
     return {'total': total, 'signals': signal_counts, 'stages': stage_counts}
 
 
+def _import_report(rows: list[dict], meta: dict, total: int, duplicates: int,
+                   warnings: list[str]) -> dict:
+    """The dry-run answer the import dialog shows."""
+    return {
+        'rows': rows,
+        'columns': meta['columns'],
+        'mapping': meta['mapping'],
+        'signal_columns': meta['signal_columns'],
+        'worksheets': meta.get('worksheets', []),
+        'selected_sheet': meta.get('selected_sheet'),
+        'contact_list': bool(meta.get('contact_list')),
+        'total_rows': total,
+        'importable': len(rows),
+        'duplicate_count': duplicates,
+        'warnings': warnings,
+        'sample': [
+            {
+                'owner_name': row['owner_name'],
+                'phone': row['phone'],
+                'property_address': row['property_address'],
+                'area': row['area'],
+                'signals': [signal_label(key) for key in row['signals']],
+                'outreach_reason': row.get('outreach_reason'),
+                'details': row.get('details') or {},
+            }
+            for row in rows[:5]
+        ],
+    }
+
+
 def analyze_upload(session: Session, user: User, content: bytes, filename: str,
                    overrides: dict[str, str] | None = None,
                    mapping_confirmed: bool = True,
-                   sheet_name: str = '') -> dict:
+                   sheet_name: str = '',
+                   contact_list: bool | None = False) -> dict:
     """What this file would do, without writing anything.
 
     A property is one lead even when its address formatting changes. The same
     phone may appear on multiple leads when it belongs to multiple properties.
     Phone is only the fallback identity for rows without a usable address.
+
+    A file for a named contact list (`contact_list`; None detects one) skips all
+    of that: every reachable row counts, and saving matches it to the list.
     """
     # CSV preview must not guess which vendor column represents the property.
     # Before the user confirms that choice, show every readable row and defer
@@ -853,8 +896,15 @@ def analyze_upload(session: Session, user: User, content: bytes, filename: str,
     parse_overrides = overrides
     if not mapping_confirmed:
         parse_overrides = {**(overrides or {}), 'property_address': ''}
-    rows, warnings, meta = parse_upload(content, filename, parse_overrides, sheet_name)
+    rows, warnings, meta = parse_upload(
+        content, filename, parse_overrides, sheet_name, contact_list)
+    if meta['contact_list']:
+        if parse_overrides is not overrides:
+            # Read again with its address column, which this path never holds back.
+            rows, warnings, meta = parse_upload(content, filename, overrides, sheet_name, True)
+        return _import_report(rows, meta, len(rows), 0, warnings)
     readable_count = len(rows)
+
     def identity(phone: str | None, address: str | None) -> tuple[str, str] | None:
         property_key = address_key.canonical(address)
         if property_key:
@@ -864,7 +914,8 @@ def analyze_upload(session: Session, user: User, content: bytes, filename: str,
 
     existing_keys: set[tuple[str, str]] = set()
     existing_leads = (session.query(Lead.phone, Lead.property_address)
-                      .filter(Lead.user_id.in_(brokerage_user_ids(session, user)))
+                      .filter(Lead.user_id.in_(brokerage_user_ids(session, user)),
+                              not_(contact_lists.listed_filter()))
                       .all())
     for phone, property_address in existing_leads:
         key = identity(phone, property_address)
@@ -872,30 +923,7 @@ def analyze_upload(session: Session, user: User, content: bytes, filename: str,
             existing_keys.add(key)
 
     if not mapping_confirmed:
-        return {
-            'rows': rows,
-            'columns': meta['columns'],
-            'mapping': meta['mapping'],
-            'signal_columns': meta['signal_columns'],
-            'worksheets': meta.get('worksheets', []),
-            'selected_sheet': meta.get('selected_sheet'),
-            'total_rows': readable_count,
-            'importable': len(rows),
-            'duplicate_count': 0,
-            'warnings': warnings,
-            'sample': [
-                {
-                    'owner_name': row['owner_name'],
-                    'phone': row['phone'],
-                    'property_address': row['property_address'],
-                    'area': row['area'],
-                    'signals': [signal_label(key) for key in row['signals']],
-                    'outreach_reason': row.get('outreach_reason'),
-                    'details': row.get('details') or {},
-                }
-                for row in rows[:5]
-            ],
-        }
+        return _import_report(rows, meta, readable_count, 0, warnings)
 
     unique_rows: list[dict] = []
     seen_keys = set(existing_keys)
@@ -916,30 +944,7 @@ def analyze_upload(session: Session, user: User, content: bytes, filename: str,
             f'{duplicate_count} duplicate {label} skipped because the property or phone already exists.',
         )
 
-    return {
-        'rows': rows,
-        'columns': meta['columns'],
-        'mapping': meta['mapping'],
-        'signal_columns': meta['signal_columns'],
-        'worksheets': meta.get('worksheets', []),
-        'selected_sheet': meta.get('selected_sheet'),
-        'total_rows': readable_count,
-        'importable': len(rows),
-        'duplicate_count': duplicate_count,
-        'warnings': warnings,
-        'sample': [
-            {
-                'owner_name': row['owner_name'],
-                'phone': row['phone'],
-                'property_address': row['property_address'],
-                'area': row['area'],
-                'signals': [signal_label(key) for key in row['signals']],
-                'outreach_reason': row.get('outreach_reason'),
-                'details': row.get('details') or {},
-            }
-            for row in rows[:5]
-        ],
-    }
+    return _import_report(rows, meta, readable_count, duplicate_count, warnings)
 
 
 # Rows per INSERT batch. A vendor list can run to six figures, and one flush of
@@ -949,22 +954,29 @@ IMPORT_CHUNK = 1000
 
 def import_file(session: Session, user: User, content: bytes, filename: str,
                 limit: int = 0, overrides: dict[str, str] | None = None,
-                sheet_name: str = '') -> dict:
+                sheet_name: str = '', list_name: str = '') -> dict:
     """Add a CSV or XLSX to the broker's pool, one lead per readable row.
 
     `limit` caps how many new, non-duplicate rows are taken (0 means all).
     Property matching is brokerage-wide, so HOB and broker imports cannot add
     the same property twice. A shared phone may still create separate leads for
     separate properties.
+
+    With `list_name` the rows go to that contact list instead of the pool.
     """
     report = analyze_upload(
-        session, user, content, filename, overrides, sheet_name=sheet_name)
+        session, user, content, filename, overrides, sheet_name=sheet_name,
+        contact_list=bool(list_name))
     rows = report['rows']
     if not rows:
         return {'created': 0, 'total_rows': report['total_rows'], 'warnings': report['warnings']}
 
     if limit and limit > 0:
         rows = rows[:limit]
+
+    if list_name:
+        return {**contact_lists.save(session, user, list_name, rows),
+                'total_rows': report['total_rows'], 'warnings': report['warnings']}
 
     now = datetime.utcnow()
     for start in range(0, len(rows), IMPORT_CHUNK):

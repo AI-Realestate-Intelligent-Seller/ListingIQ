@@ -28,11 +28,14 @@ type ImportDialogProps = {
   isImporting: boolean;
   isRemapping: boolean;
   mappingError: string;
-  onRemap: (mapping: Record<string, string>, sheet: string) => void;
+  /** Names already in use, offered while typing a list name. */
+  listNames: string[];
+  onRemap: (mapping: Record<string, string>, sheet: string, contactList: boolean) => void;
   onClose: () => void;
   onConfirm: (options: {
     limit: number;
     mapping: Record<string, string>;
+    listName: string;
     sheet: string;
   }) => Promise<void>;
 };
@@ -48,6 +51,7 @@ export function ImportDialog({
   isImporting,
   isRemapping,
   mappingError,
+  listNames,
   onRemap,
   onClose,
   onConfirm,
@@ -57,6 +61,7 @@ export function ImportDialog({
   const [limit, setLimit] = useState("0");
   const [mapping, setMapping] = useState<Record<string, string> | null>(null);
   const [sheet, setSheet] = useState("");
+  const [listName, setListName] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
 
   if (!file) return null;
@@ -67,16 +72,25 @@ export function ImportDialog({
     Object.fromEntries(MAPPABLE.map(({ field }) => [field, preview?.mapping?.[field] ?? ""]));
   const currentSheet = sheet || preview?.selected_sheet || "";
 
+  /** The server says how the file was read, so the choice cannot drift from it. */
+  const toList = preview?.contact_list ?? false;
+
+  function chooseDestination(contactList: boolean): void {
+    // Each destination reads the columns its own way, so detect them afresh.
+    setMapping(null);
+    onRemap({}, currentSheet, contactList);
+  }
+
   function chooseColumn(field: string, column: string): void {
     const next = { ...current, [field]: column };
     setMapping(next);
-    onRemap(next, currentSheet);
+    onRemap(next, currentSheet, toList);
   }
 
   function chooseSheet(nextSheet: string): void {
     setSheet(nextSheet);
     setMapping(null);
-    onRemap({}, nextSheet);
+    onRemap({}, nextSheet, toList);
   }
 
   const available = preview?.importable ?? 0;
@@ -87,10 +101,10 @@ export function ImportDialog({
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (isImporting) return;
+    if (isImporting || (toList && !listName.trim())) return;
     setErrorMessage("");
     try {
-      await onConfirm({ limit: capped ? requested : 0, mapping: current, sheet: currentSheet });
+      await onConfirm({ limit: capped ? requested : 0, mapping: current, sheet: currentSheet, listName: toList ? listName.trim() : "" });
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "The file could not be imported.");
     }
@@ -136,6 +150,54 @@ export function ImportDialog({
                 </label>
               </fieldset>
             ) : null}
+            <fieldset className="import-fieldset">
+              <legend>Where to add them</legend>
+              <label className="import-option">
+                <input
+                  type="radio"
+                  name="destination"
+                  checked={!toList}
+                  onChange={() => chooseDestination(false)}
+                  disabled={isImporting || isRemapping}
+                />
+                <span>
+                  <strong>Lead Pool</strong>
+                  <small>Property owners to text through campaigns.</small>
+                </span>
+              </label>
+              <label className="import-option">
+                <input
+                  type="radio"
+                  name="destination"
+                  checked={toList}
+                  onChange={() => chooseDestination(true)}
+                  disabled={isImporting || isRemapping}
+                />
+                <span>
+                  <strong>A separate list</strong>
+                  <small>Buyers, sellers or anyone your team contacts directly. No AI replies.</small>
+                </span>
+              </label>
+              {toList ? (
+                <label className="import-list-name">
+                  <span>List name</span>
+                  <input
+                    type="text"
+                    value={listName}
+                    onChange={(event) => setListName(event.target.value)}
+                    list="import-list-names"
+                    maxLength={45}
+                    placeholder="For example, SpaceMatch"
+                    disabled={isImporting}
+                    required
+                  />
+                  <datalist id="import-list-names">
+                    {listNames.map((name) => <option key={name} value={name} />)}
+                  </datalist>
+                  <small>Use an existing name to add to that list. Leads already on it are updated.</small>
+                </label>
+              ) : null}
+            </fieldset>
             <ul className="import-summary two">
               <li>
                 <strong>{preview.total_rows}</strong>
@@ -143,7 +205,7 @@ export function ImportDialog({
               </li>
               <li>
                 <strong>{takes}</strong>
-                <span>leads to add</span>
+                <span>{toList ? "leads to add or update" : "leads to add"}</span>
               </li>
             </ul>
 
@@ -151,8 +213,9 @@ export function ImportDialog({
             <fieldset className="import-fieldset">
               <legend>Columns</legend>
               <p className="import-mapping-note">
-                Select the property-address column before importing. Other fields are
-                detected from the header, and the counts update as you change them.
+                {toList
+                  ? "Fields are detected from the header. A lead needs a phone, an email or an address."
+                  : "Select the property-address column before importing. Other fields are detected from the header, and the counts update as you change them."}{" "}
                 Every other non-empty column is preserved under Imported fields in the lead info drawer.
               </p>
               <div className={`import-mapping${isRemapping ? " busy" : ""}`}>
@@ -280,7 +343,7 @@ export function ImportDialog({
               >
                 Cancel
               </button>
-              <button className="button" type="submit" disabled={isImporting || isRemapping || takes === 0}>
+              <button className="button" type="submit" disabled={isImporting || isRemapping || takes === 0 || (toList && !listName.trim())}>
                 {isImporting
                   ? "Importing…"
                   : takes === 0

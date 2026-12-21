@@ -15,6 +15,8 @@ export type LeadStage =
   | "maybe_mobile"
   /** Good number, but no property for the opening message to be about. */
   | "no_address"
+  /** On a named contact list: reached by the team, never by a campaign. */
+  | "direct_contact"
   | "ready";
 
 /** One number an individual message was sent to, or could not be sent to. */
@@ -110,6 +112,35 @@ export type LeadFacets = {
   stages: Record<string, number>;
 };
 
+/** One row of a named contact list (GET /leads/contact-list). */
+export type ContactListLead = {
+  id: number;
+  owner_name: string | null;
+  phone: string | null;
+  email: string | null;
+  /** Buyer, Seller, … exactly as the imported file names it. */
+  client_type: string | null;
+  property_address: string | null;
+  /** A listing the lead looked at, which is not their own property. */
+  viewed_listing: string | null;
+  area: string | null;
+  briefing: string | null;
+  /** Where the lead came in, e.g. a website form, as the file names it. */
+  inquiry_source: string | null;
+  dnc: boolean;
+  /** Their text thread, when one exists. */
+  conversation_id: number | null;
+  last_activity_at: string | null;
+  created_at: string | null;
+  refreshed_at: string | null;
+};
+
+/** What the team may correct on a contact-list lead. */
+export type ContactListEdit = Partial<Record<
+  "owner_name" | "phone" | "email" | "client_type" | "property_address" | "area" | "briefing",
+  string
+>>;
+
 export type LeadPoolResponse = {
   leads: Lead[];
   map: { mappable_count: number; pending_count: number; failed_count: number };
@@ -119,6 +150,8 @@ export type LeadPoolResponse = {
    * Optional so a frontend deployed ahead of the API still renders.
    */
   unreachable?: { total: number; stages: Partial<Record<LeadStage, number>> };
+  /** Named lists kept outside the pool. Optional for the same reason. */
+  contact_lists?: { name: string; count: number }[];
   locations: LocationFacets;
   signal_catalog: LeadSignal[];
   stage_catalog: { key: LeadStage; label: string }[];
@@ -137,6 +170,8 @@ export type ImportPreview = {
   worksheets: string[];
   /** The single worksheet currently represented by this preview. */
   selected_sheet: string | null;
+  /** True when the file was read for a named contact list, not the pool. */
+  contact_list?: boolean;
   total_rows: number;
   /** Readable rows remaining after existing and repeated phone numbers are removed. */
   importable: number;
@@ -155,6 +190,9 @@ export type ImportPreview = {
 
 export type LeadImportResult = {
   created: number;
+  /** Set when the leads went to a contact list. */
+  updated?: number;
+  list_name?: string;
   total_rows: number;
   warnings: string[];
 };

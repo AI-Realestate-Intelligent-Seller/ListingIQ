@@ -41,6 +41,14 @@ DEFAULT_TEMPLATE = (
     'Reply STOP to Opt-out'
 )
 
+# For contact-list leads such as buyers, who have no property of their own.
+NO_ADDRESS_TEMPLATE = (
+    'Hi {{first_name}}, this is the team lead at {{brokerage}}. {{reason}}\n\n'
+    'Reply STOP to Opt-out'
+)
+
+ADDRESS_TOKENS = frozenset({'address', 'city', 'state', 'zip_code'})
+
 # Two SMS segments of GSM-7. Past this a campaign starts costing three messages
 # per lead, which is worth saying out loud before four hundred of them go out.
 LONG_MESSAGE_CHARS = 320
@@ -54,6 +62,10 @@ def unknown_tokens(template: str) -> list[str]:
         if key not in TOKEN_HELP and key not in seen:
             seen.append(key)
     return seen
+
+
+def uses_address(template: str) -> bool:
+    return any(name.lower() in ADDRESS_TOKENS for name in TOKEN_PATTERN.findall(template or ''))
 
 
 def validate(template: str) -> None:

@@ -18,6 +18,7 @@ from ..leads import campaign as campaign_service
 from .. import cache, query_progress
 from ..db import SessionLocal
 from ..leads import catalog
+from ..leads import contact_lists
 from ..leads import events as lead_events
 from ..leads import exporter as lead_exporter
 from ..leads import service as leads_service
@@ -26,7 +27,7 @@ from ..leads.importer import MAPPABLE_FIELDS
 from ..logger import get_logger
 from ..models import Lead, User
 from ..tenancy import brokerage_user_ids
-from ..schemas import (LeadCampaignRequest, LeadDeleteRequest,
+from ..schemas import (ContactListLeadUpdate, LeadCampaignRequest, LeadDeleteRequest,
                        LeadIndividualMessageRequest, LeadIndividualMessageResult)
 from .auth import get_current_user, get_db
 
@@ -103,6 +104,47 @@ def list_leads(
     )
 
 
+@router.get('/contact-list')
+def list_contacts(name: str, current_user: User = Depends(get_current_user),
+                  session: Session = Depends(get_db)):
+    """One named contact list: leads the team reaches directly, outside the pool."""
+    _require_access(current_user)
+    leads_service.sync_activity(session, brokerage_user_ids(session, current_user))
+    return {'name': name, 'leads': contact_lists.contacts(session, current_user, name)}
+
+
+def _listed_lead(session: Session, user: User, lead_id: int) -> Lead:
+    lead = contact_lists.get(session, user, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail='Lead not found on a contact list.')
+    return lead
+
+
+@router.patch('/contact-list/{lead_id}')
+def update_contact(lead_id: int, payload: ContactListLeadUpdate,
+                   current_user: User = Depends(get_current_user),
+                   session: Session = Depends(get_db)):
+    """Correct a lead on a contact list."""
+    _require_access(current_user)
+    lead = _listed_lead(session, current_user, lead_id)
+    try:
+        return contact_lists.update(session, lead, payload.dict(exclude_unset=True))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+
+@router.post('/contact-list/{lead_id}/chat')
+def open_contact_chat(lead_id: int, current_user: User = Depends(get_current_user),
+                      session: Session = Depends(get_db)):
+    """The text thread for a lead on a contact list. Nothing is sent."""
+    _require_access(current_user)
+    lead = _listed_lead(session, current_user, lead_id)
+    try:
+        return {'conversation_id': contact_lists.open_chat(session, current_user, lead)}
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error))
+
+
 @router.get('/export')
 def export_unreachable_leads(
     stage: str = Query(..., regex='^(not_mobile|no_address)$'),
@@ -159,9 +201,10 @@ def _lead_pool_cache_key(user: User, search, addresses, signals, stage, states, 
     have both changed: owners who already have an outreach conversation are
     left out, the Unreachable rows with them, and `unreachable` is new. A
     payload cached under an older rule would put those rows back on screen,
-    or arrive without the counts the view reads. v4 adds `phone_lookup_at`.
+    or arrive without the counts the view reads. v4 adds `phone_lookup_at`, v5 the
+    contact lists.
     """
-    return ('lead-pool-v4', cache.DASHBOARD_TABLES,
+    return ('lead-pool-v5', cache.DASHBOARD_TABLES,
             {'user': user.id, 'role': user.role, 'search': search,
              'addresses': addresses, 'signals': signals, 'stage': stage, 'states': states,
              'cities': cities, 'zip_codes': zip_codes, 'bounds': [north, south, east, west],
@@ -226,6 +269,7 @@ def _build_lead_pool_payload(
         # Counts for the Unreachable filters, which sit beside the pool rather
         # than inside it: the rows they hold are the ones the pool leaves out.
         'unreachable': leads_service.unreachable_facets(session, current_user),
+        'contact_lists': contact_lists.summaries(session, current_user),
         'locations': leads_service.location_facets(
             session, current_user, states, cities, zip_codes,
         ),
@@ -346,13 +390,15 @@ async def preview_import(
     token: str = Form(''),
     mapping: str = Form(''),
     sheet: str = Form(''),
+    contact_list: Optional[bool] = Form(None),
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_db),
 ):
     """What this file would import, without writing anything.
 
     Lets the broker choose a row limit and a duplicate policy against real
-    numbers instead of guessing.
+    numbers instead of guessing. `contact_list` reads it for a named list; left
+    out, the file's own columns decide and the answer says which it was.
     """
     _require_access(current_user)
     overrides = _parse_mapping(mapping)
@@ -373,7 +419,7 @@ async def preview_import(
         report = leads_service.analyze_upload(
             session, current_user, path.read_bytes(), name, overrides,
             mapping_confirmed='property_address' in overrides,
-            sheet_name=sheet)
+            sheet_name=sheet, contact_list=contact_list)
     except Exception as error:  # noqa: BLE001 - the parser must never leak a traceback
         logger.exception('Lead preview failed for user %s', current_user.id)
         raise HTTPException(status_code=400, detail=f'The file could not be read: {error}')
@@ -403,6 +449,7 @@ async def import_leads(
     mapping: str = Form(''),
     sheet: str = Form(''),
     limit: int = Form(0),
+    list_name: str = Form(''),
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_db),
 ):
@@ -413,6 +460,9 @@ async def import_leads(
 
     `limit` caps how many rows are taken (0 = all). Every row becomes its own
     lead; nothing is merged.
+
+    `list_name` puts the leads in that contact list instead of the pool, and
+    updates the ones it already holds.
     """
     _require_access(current_user)
     overrides = _parse_mapping(mapping)
@@ -436,7 +486,7 @@ async def import_leads(
 
     try:
         result = leads_service.import_file(
-            session, current_user, path.read_bytes(), name, limit, overrides, sheet)
+            session, current_user, path.read_bytes(), name, limit, overrides, sheet, list_name.strip())
     except Exception as error:  # noqa: BLE001 - the parser must never leak a traceback
         session.rollback()
         logger.exception('Lead import failed for user %s', current_user.id)
@@ -445,7 +495,7 @@ async def import_leads(
         # Imported or not, the staged copy has served its purpose.
         uploads.discard(path)
 
-    if not result['created']:
+    if not result['created'] and not result.get('updated'):
         raise HTTPException(
             status_code=400,
             detail=result['warnings'][0] if result['warnings'] else 'No leads were found in the file.',

@@ -28,14 +28,15 @@ import type {
   AreaGeometry,
   ImportPreview,
   Lead,
-  LeadDetail,
   LeadMessageResult,
   LeadPoolResponse,
   LeadQuery,
   LeadStage,
+  ContactListLead,
   MapBounds,
   MapPoint,
 } from "../types/leads.types";
+import { ContactListView } from "./contact-list-view";
 import { ImportDialog } from "./import-dialog";
 import { LeadDetailDrawer } from "./lead-detail-drawer";
 import { LeadMessageDialog } from "./lead-message-dialog";
@@ -110,6 +111,7 @@ const STAGE_CLASS: Record<LeadStage, string> = {
   not_mobile: "not-mobile",
   maybe_mobile: "maybe-mobile",
   no_address: "no-address",
+  direct_contact: "direct-contact",
   dnc: "dnc",
 };
 
@@ -209,12 +211,16 @@ type PoolViewTabsProps = {
   poolCount: number;
   stageLabels: Record<string, string>;
   unreachableCounts: Partial<Record<string, number>>;
+  contactLists: { name: string; count: number }[];
+  openList: string | null;
+  onOpenList: (name: string) => void;
 };
 
 /**
  * Pool first, then one filter per reason a lead cannot be worked. The counts
  * are always shown, including zero: a hidden pile of unworkable leads is how a
- * pool quietly loses rows nobody ever looks at again.
+ * pool quietly loses rows nobody ever looks at again. Named contact lists come
+ * last: they are separate from the pool, not a part of it.
  */
 function PoolViewTabs({
   stage,
@@ -222,6 +228,9 @@ function PoolViewTabs({
   poolCount,
   stageLabels,
   unreachableCounts,
+  contactLists,
+  openList,
+  onOpenList,
 }: PoolViewTabsProps) {
   const tabs = [
     { value: "", label: "Pool", count: poolCount },
@@ -241,12 +250,25 @@ function PoolViewTabs({
           key={tab.value || "pool"}
           type="button"
           role="tab"
-          aria-selected={tab.value === active}
-          className={`leads-view-tab${tab.value === active ? " active" : ""}`}
+          aria-selected={openList === null && tab.value === active}
+          className={`leads-view-tab${openList === null && tab.value === active ? " active" : ""}`}
           onClick={() => onChange(tab.value)}
         >
           <span>{tab.label}</span>
           <span className="leads-view-tab-count">{tab.count.toLocaleString()}</span>
+        </button>
+      ))}
+      {contactLists.map((list) => (
+        <button
+          key={`list:${list.name}`}
+          type="button"
+          role="tab"
+          aria-selected={openList === list.name}
+          className={`leads-view-tab leads-view-tab-list${openList === list.name ? " active" : ""}`}
+          onClick={() => onOpenList(list.name)}
+        >
+          <span>{list.name}</span>
+          <span className="leads-view-tab-count">{list.count.toLocaleString()}</span>
         </button>
       ))}
     </div>
@@ -257,6 +279,8 @@ export function LeadPool({ onDraftCampaign, onOpenConversation }: LeadPoolProps)
   const [pool, setPool] = useState<LeadPoolResponse>(EMPTY_POOL);
   const [activeSignals, setActiveSignals] = useState<string[]>([]);
   const [stage, setStage] = useState("");
+  /** The contact list last opened; `openList` below is the one on screen. */
+  const [chosenList, setChosenList] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   /** State / town / ZIP chips. Read out of each address, not stored per lead. */
   const [location, setLocation] = useState<LocationSelection>(NO_LOCATION);
@@ -605,12 +629,16 @@ export function LeadPool({ onDraftCampaign, onOpenConversation }: LeadPoolProps)
   }
 
   /** Re-runs the dry run when the broker corrects a column. */
-  async function handleRemap(mapping: Record<string, string>, sheet: string): Promise<void> {
+  async function handleRemap(
+    mapping: Record<string, string>,
+    sheet: string,
+    contactList: boolean,
+  ): Promise<void> {
     if (!preview) return;
     setIsRemapping(true);
     setMappingError("");
     try {
-      setPreview(await repreviewImport(preview.token, mapping, sheet, token));
+      setPreview(await repreviewImport(preview.token, mapping, sheet, contactList, token));
     } catch (error) {
       // The file is still staged, so this is recoverable — keep the dialog open.
       setMappingError(error instanceof Error ? error.message : "That mapping cannot be used.");
@@ -623,6 +651,7 @@ export function LeadPool({ onDraftCampaign, onOpenConversation }: LeadPoolProps)
     limit: number;
     mapping: Record<string, string>;
     sheet: string;
+    listName: string;
   }): Promise<void> {
     if (!pendingFile || !preview) return;
     setIsImporting(true);
@@ -631,12 +660,14 @@ export function LeadPool({ onDraftCampaign, onOpenConversation }: LeadPoolProps)
       const result = await importLeads(preview.token, options, token);
       setNotice(
         `Imported ${pendingFile.name}: ${result.created} ` +
-          `${result.created === 1 ? "lead" : "leads"} added.`,
+          `${result.created === 1 ? "lead" : "leads"} added` +
+          (result.list_name ? ` to “${result.list_name}”, ${result.updated ?? 0} updated.` : "."),
       );
       if (result.warnings.length) setErrorMessage(result.warnings.slice(0, 3).join(" "));
       setPendingFile(null);
       setPreview(null);
       await refresh();
+      if (result.list_name) setChosenList(result.list_name);
     } finally {
       setIsImporting(false);
     }
@@ -714,28 +745,44 @@ export function LeadPool({ onDraftCampaign, onOpenConversation }: LeadPoolProps)
     }
   }
 
+  const contactLists = pool.contact_lists ?? [];
+  // A list whose last lead was removed no longer exists, so fall back to the pool.
+  const openList = contactLists.some((list) => list.name === chosenList) ? chosenList : null;
+  const removedFrom = openList === null ? "the pool" : `“${openList}”`;
+
   /** Shared by the row bin and the selection bar; ids are always plural here. */
   async function removeLeads(ids: number[]): Promise<void> {
     const result = await deleteLeads(ids, token);
     setSelected((current) => current.filter((id) => !ids.includes(id)));
-    setNotice(`Removed ${result.deleted} ${result.deleted === 1 ? "lead" : "leads"} from the pool.`);
+    setNotice(`Removed ${result.deleted} ${result.deleted === 1 ? "lead" : "leads"} from ${removedFrom}.`);
     await refresh();
   }
 
-  function confirmRemoveOne(lead: Lead | LeadDetail): void {
+  function confirmRemoveOne(lead: Pick<Lead, "id" | "owner_name" | "phone" | "conversation_id">): void {
     const who = lead.owner_name || lead.phone || "this lead";
     setConfirmRequest({
       title: `Remove ${who}?`,
       body:
         lead.conversation_id === null
-          ? "The lead is removed from your pool. Re-importing the same list brings it back."
-          : "The lead leaves your pool. The conversation Bobbie already started stays in Follow-ups.",
+          ? `The lead is removed from ${removedFrom}. Re-importing the same file brings it back.`
+          : "The lead is removed. The conversation already started is kept.",
       confirmLabel: "Remove lead",
       tone: "danger",
       onConfirm: async () => {
         await removeLeads([lead.id]);
         if (detailId === lead.id) setDetailId(null);
       },
+    });
+  }
+
+  function confirmRemoveListed(leads: ContactListLead[]): void {
+    if (leads.length === 1) return confirmRemoveOne(leads[0]);
+    setConfirmRequest({
+      title: `Remove ${leads.length} leads?`,
+      body: `The leads are removed from ${removedFrom}. Text conversations are kept. Re-importing the same file brings the leads back.`,
+      confirmLabel: "Remove leads",
+      tone: "danger",
+      onConfirm: () => removeLeads(leads.map((lead) => lead.id)),
     });
   }
 
@@ -1208,6 +1255,7 @@ useEffect(() => {
         stage={stage}
         onChange={(value) => {
           setStage(value);
+          setChosenList(null);
           // The two lists hold different rows; a selection made in one of them
           // means nothing in the other.
           setSelected([]);
@@ -1215,7 +1263,29 @@ useEffect(() => {
         poolCount={pool.facets.total}
         stageLabels={stageLabels}
         unreachableCounts={pool.unreachable?.stages ?? {}}
+        contactLists={contactLists}
+        openList={openList}
+        onOpenList={(name) => {
+          setChosenList(name);
+          setSelected([]);
+        }}
       />
+
+      {openList !== null ? (
+        <ContactListView
+          key={openList}
+          name={openList}
+          accessToken={token}
+          refreshKey={pool}
+          onViewLead={setDetailId}
+          onRemove={confirmRemoveListed}
+          onOpenConversation={onOpenConversation}
+          onCreateCampaign={(leadIds) => void handleDraftCampaign(leadIds)}
+          isDrafting={isDrafting}
+          onError={handleApiError}
+        />
+      ) : (
+      <>
 
       {stage === MAYBE_MOBILE_STAGE ? <section className="leads-maybe-mobile-note" role="note" aria-label="May not be mobile disclaimer">
         <strong>Disclaimer: these leads have a high chance of being non-mobile.</strong>
@@ -1677,6 +1747,8 @@ useEffect(() => {
           </div>
         ) : null}
       </div>
+      </>
+      )}
 
       {errorMessage ? (
         <div className="sms-toast error leads-error-toast" role="alert">
@@ -1715,7 +1787,8 @@ useEffect(() => {
         isImporting={isImporting}
         isRemapping={isRemapping}
         mappingError={mappingError}
-        onRemap={(mapping, sheet) => void handleRemap(mapping, sheet)}
+        listNames={contactLists.map((list) => list.name)}
+        onRemap={(mapping, sheet, contactList) => void handleRemap(mapping, sheet, contactList)}
         onClose={() => {
           setPendingFile(null);
           setPreview(null);

@@ -17,6 +17,7 @@ from ..ai.client import AiUnavailableError
 from .prompt import PersonaContextOverflowError
 from ..core.config import settings
 from ..db import SessionLocal
+from ..leads import contact_lists
 from ..logger import get_logger, log_event
 from ..models import Conversation, Lead, Message
 from . import bobbie
@@ -694,6 +695,13 @@ def process_ai_reply(conversation_id: int, latest_inbound_text: str) -> None:
             _log_status_change(session, conversation, status_before, 'dnc')
             log_event(logger, 'sms.ai.completed', conversation_id=conversation.id,
                       outcome='opt_out_persisted_no_outbound')
+            return
+
+        if contact_lists.is_direct_contact(session, conversation.contact, conversation.user):
+            hand_to_broker(session, conversation,
+                           reason='This lead is on a contact list, so AI replies are off')
+            log_event(logger, 'sms.ai.skipped', conversation_id=conversation_id,
+                      reason='contact_list')
             return
 
         if is_realtor(latest_inbound_text):

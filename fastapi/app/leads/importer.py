@@ -51,6 +51,13 @@ _DETAIL_SIGNALS: tuple[tuple[str, str, str], ...] = (
     ('pre_foreclosure', 'yes', 'pre_foreclosure'),
 )
 
+# Columns only a named contact list reads (see contact_lists). In a pool import
+# "Lead Type" may be a signal column, so these are not general aliases.
+_CLIENT_TYPE_COLUMNS = ('clienttype', 'contacttype', 'leadtype')
+_EXTERNAL_ID_COLUMNS = ('lpleadid', 'externalid', 'loftyleadid', 'leadid')
+# Its presence marks a contact-list file; ordinary vendor lists do not have it.
+_CONTACT_LIST_MARKER = 'clienttype'
+
 _TRUTHY = {'1', 'y', 'yes', 'true', 't', 'x', 'active'}
 
 # Lofty puts useful CRM facts in separate columns rather than a JSON details
@@ -215,7 +222,8 @@ def score_lead(signals: list[str], has_phone: bool, has_address: bool) -> int:
     return max(0, min(100, total))
 
 
-def parse_csv(content: bytes, overrides: dict[str, str] | None = None):
+def parse_csv(content: bytes, overrides: dict[str, str] | None = None,
+              contact_list: bool | None = False):
     """Parse an uploaded CSV into normalized lead dicts, warnings and column meta."""
     try:
         text = content.decode('utf-8-sig')
@@ -225,7 +233,7 @@ def parse_csv(content: bytes, overrides: dict[str, str] | None = None):
     reader = csv.DictReader(io.StringIO(text))
     if not reader.fieldnames:
         return [], ['The file has no header row.'], _empty_meta()
-    return _read_rows(list(reader.fieldnames), reader, overrides)
+    return _read_rows(list(reader.fieldnames), reader, overrides, contact_list)
 
 
 def _text(cell: object) -> str:
@@ -242,7 +250,7 @@ def _text(cell: object) -> str:
 
 
 def parse_workbook(content: bytes, overrides: dict[str, str] | None = None,
-                   sheet_name: str = ''):
+                   sheet_name: str = '', contact_list: bool | None = False):
     """Parse one lead-like sheet of an .xlsx using the same column rules.
 
     CRM workbooks often begin with a Read Me or summary sheet. Select the first
@@ -307,30 +315,42 @@ def parse_workbook(content: bytes, overrides: dict[str, str] | None = None,
     finally:
         workbook.close()
 
-    parsed = _read_rows(header, records, overrides)
+    parsed = _read_rows(header, records, overrides, contact_list)
     parsed[2]['worksheets'] = worksheet_names
     parsed[2]['selected_sheet'] = sheet.title
     return parsed
 
 
 def parse_upload(content: bytes, filename: str, overrides: dict[str, str] | None = None,
-                 sheet_name: str = ''):
-    """Dispatch on file extension. Anything else is rejected by the route."""
+                 sheet_name: str = '', contact_list: bool | None = False):
+    """Dispatch on file extension. Anything else is rejected by the route.
+
+    `contact_list` reads the file for a named list; None decides from its columns.
+    """
     if filename.lower().endswith('.xlsx'):
-        return parse_workbook(content, overrides, sheet_name)
-    return parse_csv(content, overrides)
+        return parse_workbook(content, overrides, sheet_name, contact_list)
+    return parse_csv(content, overrides, contact_list)
 
 
 def _empty_meta() -> dict:
     return {
         'columns': [], 'mapping': {}, 'signal_columns': {},
-        'worksheets': [], 'selected_sheet': None,
+        'worksheets': [], 'selected_sheet': None, 'contact_list': False,
     }
 
 
+def _column_named(fieldnames: list[str], keys: tuple[str, ...]) -> str | None:
+    """The column for the first of these keys the file has."""
+    by_key = {_key(column): column for column in reversed(fieldnames)}
+    return next((by_key[key] for key in keys if key in by_key), None)
+
+
 def _read_rows(fieldnames: list[str], rows: Iterable[dict],
-               overrides: dict[str, str] | None = None):
+               overrides: dict[str, str] | None = None,
+               contact_list: bool | None = False):
     """Map header-aligned dict rows onto normalized leads. Shared by CSV and XLSX."""
+    if contact_list is None:
+        contact_list = _column_named(fieldnames, (_CONTACT_LIST_MARKER,)) is not None
     is_lofty = any(_key(column) == 'loftyleadid' for column in fieldnames)
     effective_overrides = dict(overrides or {})
     # "Lead Type" precedes "Tags" in Lofty exports, but it describes the CRM
@@ -339,12 +359,22 @@ def _read_rows(fieldnames: list[str], rows: Iterable[dict],
     if is_lofty and 'signals' not in effective_overrides and 'Tags' in fieldnames:
         effective_overrides['signals'] = 'Tags'
     fields, flags = _map_headers(list(fieldnames), effective_overrides)
+    list_columns: dict[str, str | None] = {}
+    if contact_list:
+        list_columns = {
+            'client_type': _column_named(fieldnames, _CLIENT_TYPE_COLUMNS),
+            'external_id': _column_named(fieldnames, _EXTERNAL_ID_COLUMNS),
+        }
+        if fields.get('signals') == list_columns['client_type']:
+            fields.pop('signals', None)
     meta = {
+        'contact_list': contact_list,
         'columns': list(fieldnames),
         'mapping': {field: fields.get(field) for field in MAPPABLE_FIELDS},
         'signal_columns': dict(flags),
     }
-    if 'phone' not in fields and 'property_address' not in fields:
+    if ('phone' not in fields and 'property_address' not in fields
+            and not (contact_list and 'email_1' in fields)):
         return [], ['No phone or property address column was recognised. '
                     'Choose which columns hold the phone number and the property address.'], meta
 
@@ -377,9 +407,12 @@ def _read_rows(fieldnames: list[str], rows: Iterable[dict],
                 if part and part.lower() not in current:
                     parts.append(part)
             address = ', '.join(parts)
-        if not phone and not address:
+        # A list is worked by people, who can also write an email.
+        reachable_by_email = contact_list and (cell('email_1') or cell('email_2'))
+        if not phone and not address and not reachable_by_email:
             if any(str(value or '').strip() for value in row.values()):
-                warnings.append(f'Row {number}: no usable phone or property address — skipped.')
+                needed = 'phone, email' if contact_list else 'phone'
+                warnings.append(f'Row {number}: no usable {needed} or property address — skipped.')
             continue
         if cell('phone') and not normalize_phone(cell('phone')):
             warnings.append(f'Row {number}: "{cell("phone")}" is not a usable phone number.')
@@ -408,9 +441,13 @@ def _read_rows(fieldnames: list[str], rows: Iterable[dict],
                 for value in phones
             ]
 
+        for key, column in list_columns.items():
+            if column and (value := _text(row.get(column))):
+                details[key] = value
+
         # Preserve all other source fields exactly as labelled by the vendor.
         # Core/mapped columns stay authoritative and are not duplicated here.
-        used_columns = set(fields.values()) | set(flags.values())
+        used_columns = set(fields.values()) | set(flags.values()) | set(list_columns.values())
         if is_lofty:
             used_columns.update(_LOFTY_DETAIL_COLUMNS)
         imported_fields = {

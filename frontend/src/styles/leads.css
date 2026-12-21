@@ -63,6 +63,21 @@
   font-variant-numeric: tabular-nums;
 }
 .leads-view-tab.active .leads-view-tab-count { background: #dcebe5; }
+.leads-view-tabs { flex-wrap: wrap; }
+.leads-view-tab-list { border-left: 1px solid #dcd7cd; }
+
+.contact-list-note { margin: 12px 0; color: var(--muted); font-size: 12.5px; }
+.contact-list-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+.contact-list-filters > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.contact-list-filters input { min-width: 260px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--white); font: inherit; font-size: 13px; }
+.contact-list td a { color: var(--blue); }
+.contact-list tbody tr { cursor: pointer; }
+.contact-list .leads-row-actions { width: 124px; }
+.contact-list .leads-row-actions .sms-icon-button { display: inline-grid; }
+.contact-list-filters select { padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--white); font: inherit; font-size: 13px; }
+.contact-list-filters select.on { border-color: var(--blue); background: var(--accent-soft); }
+.contact-edit { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.contact-list-briefing { display: -webkit-box; max-width: 320px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
 .leads-unreachable-export { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; padding: 12px 14px; border: 1px solid #d4e2dc; border-radius: 10px; background: #f4f9f7; }
 .leads-unreachable-export > div:first-child { display: grid; gap: 3px; }
@@ -666,6 +681,7 @@
 .leads-stage.dnc { background: #f9e5e1; color: #b8452f; }
 .leads-stage.not-mobile { background: var(--surface-2); color: #6b7280; border: 1px solid var(--line); }
 .leads-stage.maybe-mobile { background: #fff7e6; color: #8a5a00; border: 1px solid #f0d49b; }
+.leads-stage.direct-contact { background: var(--accent-soft); color: var(--blue-dark); }
 .leads-stage.no-address { background: #f3e7ce; color: #9a6a2f; border: 1px solid #e6d3ab; }
 
 .leads-activity {
@@ -1124,6 +1140,9 @@
   padding: 11px 13px; margin-bottom: 7px;
   border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
 }
+.import-list-name { display: grid; gap: 5px; margin-top: 10px; font-size: 12.5px; }
+.import-list-name input { padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+.import-list-name small { color: var(--muted); }
 .import-option:hover { border-color: #a9bcb5; }
 .import-option:has(input:checked) { border-color: var(--blue); background: var(--accent-soft); }
 .import-option input[type="radio"] { margin-top: 2px; accent-color: var(--blue); }

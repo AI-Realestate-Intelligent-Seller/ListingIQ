@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import func
+from sqlalchemy import func, not_
 from sqlalchemy.orm import Session
 
 from .. import cache
@@ -20,6 +20,7 @@ from ..auth import ACCESS_TOKEN_EXPIRE_MINUTES, create_access_token, hash_passwo
 from ..core.email import EmailDeliveryError, build_invitation_url, send_invitation_email
 from ..logger import get_logger
 from ..dashboard_metrics import communication_totals
+from ..leads import contact_lists
 from ..leads import service as leads_service
 from ..models import Booking, Campaign, Conversation, Invitation, Lead, Message, User
 from ..reports import exporter as report_exporter
@@ -93,7 +94,9 @@ def _build_brokerage_overview(session: Session, current_user: User) -> dict:
     """HOB metrics. Each query selects only the columns a metric needs."""
     user_ids = brokerage_user_ids(session, current_user)
     month_start = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    lead_phone_rows = session.query(Lead.phone).filter(Lead.user_id.in_(user_ids)).all()
+    # Contact lists sit outside the pool, so they are not part of its totals.
+    in_pool = not_(contact_lists.listed_filter())
+    lead_phone_rows = session.query(Lead.phone).filter(Lead.user_id.in_(user_ids), in_pool).all()
     campaigns_sent = (session.query(Campaign)
                       .filter(Campaign.user_id.in_(user_ids),
                               Campaign.status == 'sent',
@@ -154,7 +157,7 @@ def _build_brokerage_overview(session: Session, current_user: User) -> dict:
                     .filter(Lead.assigned_agent_id.in_(agent_ids))
                     .group_by(Lead.assigned_agent_id).all()) if agent_ids else {}
     owned = dict(session.query(Lead.user_id, func.count(Lead.id))
-                 .filter(Lead.user_id.in_(owner_ids))
+                 .filter(Lead.user_id.in_(owner_ids), in_pool)
                  .group_by(Lead.user_id).all()) if owner_ids else {}
     workload = [{'user_id': member.id, 'name': member.full_name or member.email,
                  'role': member.role,

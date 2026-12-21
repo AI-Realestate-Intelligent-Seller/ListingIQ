@@ -29,15 +29,17 @@ from ..sms.outreach import build_single_lead_context
 from ..sms.followup_scheduler import schedule_initial_followup
 from ..tenancy import brokerage_user_ids
 from . import address as address_key
+from . import contact_lists
 from . import events as lead_events
 from . import reason_suggest
 from . import template as message_template
 from .catalog import SIGNALS, signal_label
 from .importer import normalize_phone
-from .service import (ACTIVE_OUTBOUND_STATUSES, GROUPED_OUTREACH_STATUS, MAYBE_MOBILE_STAGE,
+from .service import (ACTIVE_OUTBOUND_STATUSES, DIRECT_CONTACT_STAGE,
+                      GROUPED_OUTREACH_STATUS, MAYBE_MOBILE_STAGE,
                       UNREACHABLE_STAGES, contacted_phone_keys, conversation_property_details,
                       derive_stage, has_non_mobile_phone, is_ambiguous_line_type,
-                      is_contacted_owner, lead_phone_numbers, outreach_reason,
+                      is_contacted_owner, is_maybe_mobile, lead_phone_numbers, outreach_reason,
                       unchecked_alternate_phones,
                       predefined_reason, random_pool_lead_ids, serialize, split_signals)
 
@@ -319,8 +321,11 @@ class Claims:
     def reason_for(self, lead: Lead) -> str | None:
         property_key = address_key.canonical(lead.property_address)
         phone_key = normalize_phone(lead.phone or '')
-        if not property_key or not phone_key:
+        if not phone_key:
             return None
+        if not property_key:
+            # A contact-list lead may have no property; the number still counts.
+            return OWNER_CONTACTED_HERE if phone_key in self.our_contacts else None
         key = (property_key, phone_key)
         if key in self.theirs:
             return CLAIMED_ELSEWHERE
@@ -343,13 +348,28 @@ def _recipient_key(lead: Lead) -> tuple[str, str] | None:
 NO_CLAIMS = Claims(set(), set(), {})
 
 
-def _blocking_reason(lead: Lead, claims: Claims = NO_CLAIMS) -> str | None:
+def _missing_address(lead: Lead, template: str) -> str | None:
+    """Why a lead without a property address cannot get this message, if so.
+
+    A pool lead always needs one, because Bobbie carries the thread on. The team
+    answers contact-list leads, so only the wording of the message matters.
+    """
+    if lead.property_address:
+        return None
+    if not contact_lists.is_listed(lead):
+        return 'No property address for Bobbie to reference.'
+    if message_template.uses_address(template):
+        return 'No property address, but the message mentions one. Reword it to include this lead.'
+    return None
+
+
+def _blocking_reason(lead: Lead, claims: Claims = NO_CLAIMS, template: str = '') -> str | None:
     if lead.dnc:
         return 'On the do-not-contact list.'
     if not lead.phone:
         return 'No usable phone number.'
-    if not lead.property_address:
-        return 'No property address for Bobbie to reference.'
+    if missing := _missing_address(lead, template):
+        return missing
     if lead.conversation_id is not None:
         return 'Already texted in a campaign.'
     return claims.reason_for(lead)
@@ -488,6 +508,11 @@ def create_draft(session: Session, user: User, lead_ids: list[int],
     left_behind = attach(
         session, user, campaign, unique_lead_ids, progress=progress,
     )
+    if not (template or '').strip() and _members_query(session, user, campaign).filter(
+            contact_lists.listed_filter(),
+            func.coalesce(Lead.property_address, '') == '').first():
+        campaign.message_template = message_template.NO_ADDRESS_TEMPLATE
+        session.commit()
     if len(left_behind) == len(unique_lead_ids) and not allow_empty:
         # Nothing could be taken, so there is no draft worth composing. Roll the
         # empty shell back rather than dropping the broker into a blank screen.
@@ -736,6 +761,7 @@ def attach(session: Session, user: User, campaign: Campaign, lead_ids: list[int]
     selected_pairs: set[tuple[str, str]] = set()
     for lead_id_batch in _batches(lead_ids):
         batch_leads = [found[lead_id] for lead_id in lead_id_batch if lead_id in found]
+        contact_lists.release_empty_chats(session, batch_leads)
         claims = claims_on(session, scope, batch_leads)
         eligible: list[int] = []
         for lead_id in lead_id_batch:
@@ -1296,9 +1322,7 @@ def _blocking_reason_for_record(lead: Lead) -> str | None:
         return 'On the do-not-contact list.'
     if not lead.phone:
         return 'No usable phone number.'
-    if not lead.property_address:
-        return 'No property address for Bobbie to reference.'
-    return None
+    return _missing_address(lead, '')
 
 
 # A lead is campaignable once it is contactable, which is exactly what "Ready
@@ -1311,6 +1335,7 @@ STAGE_REFUSAL: dict[str, str] = {
     'not_mobile': 'Number is not a mobile; campaigns send only to mobile numbers.',
     'maybe_mobile': 'Number may not be a mobile; add this lead to a campaign instead.',
     'no_address': 'No property address for Bobbie to reference.',
+    'direct_contact': 'On a contact list; message this lead from its chat instead.',
 }
 
 
@@ -1322,6 +1347,14 @@ def selection_reason(lead: Lead) -> str | None:
     leads that are on the DNC list or have no number.
     """
     stage = derive_stage(lead)
+    if stage == DIRECT_CONTACT_STAGE:
+        if not lead.phone:
+            return STAGE_REFUSAL['needs_review']
+        if lead.conversation_id is not None:
+            return 'Already has a chat. Carry on there.'
+        if has_non_mobile_phone(lead) and not is_maybe_mobile(lead):
+            return STAGE_REFUSAL['not_mobile']
+        return None
     # "May not be mobile" is chosen deliberately from its own list, under a
     # warning; the send still checks every number before texting it.
     if stage not in ('ready', MAYBE_MOBILE_STAGE):
@@ -1501,6 +1534,7 @@ def preview(session: Session, user: User, campaign: Campaign,
             limit=page_size,
             filters=filters,
         )
+    contact_lists.release_empty_chats(session, people)
     claims = claims_on(session, brokerage_user_ids(session, user), people)
     template = campaign.message_template or ''
     error = ''
@@ -1510,7 +1544,7 @@ def preview(session: Session, user: User, campaign: Campaign,
         error = str(problem)
 
     for lead in people:
-        blocked = _blocking_reason(lead, claims)
+        blocked = _blocking_reason(lead, claims, template)
         if blocked:
             skipped.append({'lead_id': lead.id, 'owner_name': lead.owner_name, 'reason': blocked})
             continue
@@ -1645,11 +1679,13 @@ def _prepare_conversation(session: Session, user: User, campaign: Campaign,
         context['other_properties'] = earlier
     conversation.lead_context = json.dumps(context)
     # Campaign outreach starts AI-handled, like a single new conversation. An
-    # owner who opted out stays off; a person can still take over any thread.
+    # owner who opted out stays off; a person can still take over any thread. The
+    # team answers contact-list leads itself, so the AI stays off for them too.
     opted_out = bool(conversation.dnc_alert) or conversation.lead_status == 'dnc'
-    conversation.ai_enabled = not opted_out
+    broker_owned = opted_out or contact_lists.is_listed(lead)
+    conversation.ai_enabled = not broker_owned
     conversation.recipient_ai_enabled = False
-    conversation.handled_by = 'broker' if opted_out else 'bobbie'
+    conversation.handled_by = 'broker' if broker_owned else 'bobbie'
     conversation.lead_status = 'dnc' if opted_out else 'processing'
     conversation.queue_status = 'idle'
     conversation.processed_at = None
@@ -1753,9 +1789,10 @@ def _enqueue_recipient_ids(
         for lead in people:
             # Before claims are read, so the number actually texted is checked.
             start_on_unchecked_number(lead)
+        contact_lists.release_empty_chats(session, people)
         claims = claims_on(session, scope, people)
         for lead in people:
-            blocked = _blocking_reason(lead, claims)
+            blocked = _blocking_reason(lead, claims, campaign.message_template)
             pair = _recipient_key(lead)
             phone_key = normalize_phone(lead.phone or '')
             if blocked is None and pair is not None and pair in validated_pairs:
@@ -2008,7 +2045,7 @@ def contact_individually(session: Session, user: User, lead_id: int, text: str,
     if lead is None:
         raise LookupError('Lead not found.')
     stage = derive_stage(lead)
-    if stage in UNREACHABLE_STAGES:
+    if stage in (*UNREACHABLE_STAGES, DIRECT_CONTACT_STAGE):
         # Listed under Unreachable in the pool, so it is not selectable here
         # either: a landline cannot receive this, and without an address there
         # is no property for the message to be about.

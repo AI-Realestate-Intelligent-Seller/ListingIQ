@@ -18,6 +18,7 @@ const STAGE_CLASS: Record<LeadStage, string> = {
   not_mobile: "not-mobile",
   maybe_mobile: "maybe-mobile",
   no_address: "no-address",
+  direct_contact: "direct-contact",
   dnc: "dnc",
 };
 
@@ -258,6 +259,7 @@ function hasRealEstateProfile(details: Record<string, unknown>): boolean {
 
 const HIDDEN_DETAIL_KEYS = new Set([
   "contacts", "contact_match_metadata", "phones", "emails", "_imported_fields",
+  "external_id",
 ]);
 
 function visibleDetailEntries(details: Record<string, unknown>): [string, unknown][] {
@@ -547,6 +549,7 @@ const DEFAULT_STAGE_LABELS: Record<string, string> = {
   needs_review: "Needs review",
   not_mobile: "Not mobile",
   maybe_mobile: "May not be mobile",
+  direct_contact: "Direct contact",
   dnc: "Do not contact",
 };
 
@@ -711,9 +714,11 @@ export function LeadDetailDrawer({
               {shown.outreach_reason ? (
                 <DetailSection title="Outreach reason">
                   <p className="leads-reason">{shown.outreach_reason}</p>
-                  <p className="leads-drawer-note">
-                    Came with the lead. Bobbie opens with this rather than a generic line.
-                  </p>
+                  {shown.stage === "direct_contact" ? null : (
+                    <p className="leads-drawer-note">
+                      Came with the lead. Bobbie opens with this rather than a generic line.
+                    </p>
+                  )}
                 </DetailSection>
               ) : null}
 

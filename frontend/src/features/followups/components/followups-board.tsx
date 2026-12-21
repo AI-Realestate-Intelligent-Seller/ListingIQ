@@ -272,6 +272,13 @@ export function FollowUpsBoard({
     setCategory("all");
   }, [focusConversationId]);
 
+  // Arriving to write a first message: put the cursor in the box.
+  const isFirstMessage = focusConversationId !== null
+    && active?.id === focusConversationId && active.message_count === 0;
+  useEffect(() => {
+    if (isFirstMessage) composerRef.current?.focus();
+  }, [isFirstMessage]);
+
   // The campaign list is its own request: a sent campaign with no replies yet
   // still belongs in the box, and the replies obviously cannot supply it.
   // Drafts are left out — nothing has been sent, so they can never have a
