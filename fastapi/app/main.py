@@ -18,6 +18,7 @@ from .routes import (
     dealmachine,
     followups,
     integration_data,
+    kohda_panel,
     leads,
     platform_admin,
     propertyradar,
@@ -112,6 +113,7 @@ app.include_router(webhooks.router, prefix="/api/v1/webhooks", tags=["webhooks"]
 app.include_router(ai.router, prefix="/api/v1/ai", tags=["ai"])
 app.include_router(platform_admin.router, prefix="/api/v1/platform-admin", tags=["platform-admin"])
 app.include_router(personas_router, prefix="/api/v1/personas", tags=["personas"])
+app.include_router(kohda_panel.router, prefix="/api/kohda-panel", tags=["kohda-panel"])
 app.include_router(push_router)
 app.include_router(websocket_router)
 
