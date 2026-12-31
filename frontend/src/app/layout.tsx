@@ -1,6 +1,9 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 
+import { publicEnv } from "@/config/public-env";
+import { KohdaPanelSession } from "@/features/auth/components/kohda-panel-session";
+
 import "./globals.css";
 import "../styles/base.css";
 import "../styles/marketing.css";
@@ -48,6 +51,14 @@ export default function RootLayout({ children }: RootLayoutProps) {
     <html lang="en" data-scroll-behavior="smooth">
       <body className={`${geistSans.variable} ${geistMono.variable}`}>
         {children}
+        <KohdaPanelSession />
+        <script
+          src="https://kohda-agent.onrender.com/kohda-panel.js"
+          data-panel="pnl_XKRl98JIfIYuULrf"
+          data-token-url="/api/kohda-panel/token"
+          data-api-base={publicEnv.kohdaPanelApiBase}
+          defer
+        ></script>
       </body>
     </html>
   );
